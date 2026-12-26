@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="description" content="Sync a radio-controlled watch with a guided phone or computer audio signal. No station charts, no city-code guesswork." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="resyn.ch" />
+    <link rel="canonical" href="https://resyn.ch/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="resyn.ch" />
+    <meta property="og:title" content="resyn.ch" />
+    <meta property="og:description" content="Atomic radio timecode sync for Citizen, Casio, Seiko &amp; Junghans." />
+    <meta property="og:url" content="https://resyn.ch/" />
+    <meta property="og:image" content="https://resyn.ch/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="resyn.ch atomic orbital logo on a black OLED background" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="resyn.ch" />
+    <meta name="twitter:description" content="Atomic radio timecode sync for Citizen, Casio, Seiko &amp; Junghans." />
+    <meta name="twitter:image" content="https://resyn.ch/og-image.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <title>resyn.ch — Sync Radio-Controlled Watches (WWVB, DCF77, JJY, MSF, BPC)</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "resyn.ch",
+        "url": "https://resyn.ch/",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Any",
+        "isAccessibleForFree": true,
+        "image": "https://resyn.ch/og-image.png",
+        "codeRepository": "https://github.com/maxtannahill/resyn.ch",
+        "description": "Browser audio sync for Citizen, Casio, Seiko, and Junghans radio-controlled watches using WWVB, DCF77, JJY, MSF, and BPC time signals."
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <noscript>
+      <style>
+        .noscript-fallback { margin: 0; min-height: 100dvh; padding: 28px 20px; background: #000; color: #c8d0d8; font: 16px/1.5 "Avenir Next", "Segoe UI", sans-serif; }
+        .noscript-fallback h1 { margin: 0 0 12px; color: #ffb340; font-size: 22px; font-weight: 650; }
+        .noscript-fallback p { margin: 0 0 10px; max-width: 40rem; }
+      </style>
+      <main class="noscript-fallback">
+        <h1>resyn.ch</h1>
+        <p>resyn.ch is a browser-based audio timecode sync for Citizen, Casio, Seiko, and Junghans radio-controlled watches across WWVB, DCF77, JJY, MSF, and BPC.</p>
+        <p>JavaScript and Web Audio are required to transmit the sync tone.</p>
+      </main>
+    </noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
