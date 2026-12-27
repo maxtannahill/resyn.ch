@@ -126,14 +126,18 @@ describe("production src/main.ts wiring", () => {
       expect(context.oscillator.frequency.value).toBeCloseTo(profile.baseHz, 5);
       expect(getTransmitter().sampleRate).toBe(sampleRate);
 
-      document.querySelector<HTMLButtonElement>("#advanced")!.click();
-      await waitFor(() => document.querySelector("#harmonic") !== null);
+      if (!document.querySelector("#harmonic")) {
+        document.querySelector<HTMLButtonElement>("#advanced")!.click();
+        await waitFor(() => document.querySelector("#harmonic") !== null);
+      }
       const toneText = [...document.querySelectorAll(".spec div")].map((row) => row.textContent ?? "").join(" ");
       expect(toneText).toContain(`harmonic ${profile.harmonic}`);
       expect(toneText).toContain(formatHz(profile.baseHz));
       expect(document.querySelector<HTMLSelectElement>("#harmonic")?.value).toBe(String(profile.harmonic));
       document.querySelector<HTMLButtonElement>("[data-close]")?.click();
-      await waitFor(() => document.querySelector("#harmonic") === null);
+      if (!window.matchMedia("(min-width: 1024px)").matches) {
+        await waitFor(() => document.querySelector("#harmonic") === null);
+      }
 
       document.querySelector<HTMLButtonElement>("#toggle")!.click();
       await waitFor(() => !getTransmitter().running);
@@ -152,8 +156,10 @@ describe("production src/main.ts wiring", () => {
 
   it("clamps manual offset entry to ±5000 ms in state, URL, and the input", async () => {
     forcedSampleRate = 48000;
-    document.querySelector<HTMLButtonElement>("#advanced")!.click();
-    await waitFor(() => document.querySelector("#offset") !== null);
+    if (!document.querySelector("#offset")) {
+      document.querySelector<HTMLButtonElement>("#advanced")!.click();
+      await waitFor(() => document.querySelector("#offset") !== null);
+    }
     const input = document.querySelector<HTMLInputElement>("#offset")!;
 
     input.value = "";
@@ -179,7 +185,9 @@ describe("production src/main.ts wiring", () => {
     expect(window.location.search).not.toContain("offset=-9000");
 
     document.querySelector<HTMLButtonElement>("[data-close]")?.click();
-    await waitFor(() => document.querySelector("#offset") === null);
+    if (!window.matchMedia("(min-width: 1024px)").matches) {
+      await waitFor(() => document.querySelector("#offset") === null);
+    }
   });
 
   it("restarts live audio at most once when change and blur commit the same offset", async () => {
@@ -187,8 +195,10 @@ describe("production src/main.ts wiring", () => {
     document.querySelector<HTMLButtonElement>("#toggle")!.click();
     await waitFor(() => getTransmitter().running);
     const before = contexts.length;
-    document.querySelector<HTMLButtonElement>("#advanced")!.click();
-    await waitFor(() => document.querySelector("#offset") !== null);
+    if (!document.querySelector("#offset")) {
+      document.querySelector<HTMLButtonElement>("#advanced")!.click();
+      await waitFor(() => document.querySelector("#offset") !== null);
+    }
     const input = document.querySelector<HTMLInputElement>("#offset")!;
     input.value = "25";
     input.dispatchEvent(new Event("change", { bubbles: true }));

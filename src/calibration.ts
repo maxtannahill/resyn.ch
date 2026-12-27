@@ -26,12 +26,30 @@ export interface CalibrationDeps {
   online?: () => boolean;
   origin?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 let inflight: Promise<CalibrationResult> | null = null;
+let inflightKind: "http" | "gps" | null = null;
 
 export function calibrationInFlight(): boolean {
   return inflight !== null;
+}
+
+export function claimCalibration(
+  kind: "http" | "gps",
+  run: () => Promise<CalibrationResult>,
+): Promise<CalibrationResult> {
+  if (inflight) {
+    if (kind === "http" && inflightKind === "http") return inflight;
+    return Promise.reject(new Error("Clock calibration is already running. The device clock was left unchanged."));
+  }
+  inflightKind = kind;
+  inflight = run().finally(() => {
+    inflight = null;
+    inflightKind = null;
+  });
+  return inflight;
 }
 
 export function midpointOffset(serverEpochMs: number, t0: number, t1: number, localNowMs: number): { rtt: number; offsetMs: number; localMidpointMs: number } {
@@ -82,14 +100,11 @@ export function formatCalibration(offsetMs: number, uncertaintyMs: number): stri
 }
 
 export async function calibrateClock(deps: CalibrationDeps = {}): Promise<CalibrationResult> {
-  if (inflight) return inflight;
-  inflight = runCalibration(deps).finally(() => {
-    inflight = null;
-  });
-  return inflight;
+  return claimCalibration("http", () => runCalibration(deps));
 }
 
 async function runCalibration(deps: CalibrationDeps): Promise<CalibrationResult> {
+  throwIfAborted(deps.signal);
   const online = deps.online ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
   if (!online()) throw new Error("Clock calibration needs a network connection. The device clock was left unchanged.");
 
@@ -101,14 +116,18 @@ async function runCalibration(deps: CalibrationDeps): Promise<CalibrationResult>
 
   let lastError: unknown = null;
   for (const sample of sources) {
+    throwIfAborted(deps.signal);
     const samples: CalibrationSample[] = [];
     for (let index = 0; index < CALIBRATION_SAMPLES; index += 1) {
+      throwIfAborted(deps.signal);
       try {
         samples.push(await sample());
       } catch (error) {
+        if (deps.signal?.aborted || isAbortError(error)) throw calibrationAbortError();
         lastError = error;
       }
     }
+    throwIfAborted(deps.signal);
     if (samples.length >= 3) {
       try {
         return summariseSamples(samples);
@@ -120,6 +139,7 @@ async function runCalibration(deps: CalibrationDeps): Promise<CalibrationResult>
     }
   }
 
+  throwIfAborted(deps.signal);
   const detail = lastError instanceof Error ? lastError.message : "The time servers did not respond.";
   throw new Error(`Clock calibration failed. ${detail} The device clock was left unchanged.`);
 }
@@ -180,7 +200,13 @@ async function timedFetch<T>(
   const fetchImpl = deps.fetch ?? fetch;
   const monotonic = deps.monotonic ?? (() => performance.now());
   const now = deps.now ?? (() => Date.now());
+  throwIfAborted(deps.signal);
   const controller = new AbortController();
+  const onUserAbort = () => controller.abort();
+  if (deps.signal) {
+    if (deps.signal.aborted) controller.abort();
+    else deps.signal.addEventListener("abort", onUserAbort);
+  }
   const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? CALIBRATION_TIMEOUT_MS);
   const t0 = monotonic();
   try {
@@ -188,15 +214,32 @@ async function timedFetch<T>(
     const t1 = monotonic();
     const localNowMs = now();
     const value = await read(response);
+    throwIfAborted(deps.signal);
     return { value, t0, t1, localNowMs };
   } catch (error) {
+    if (deps.signal?.aborted) throw calibrationAbortError();
     if (error instanceof Error && error.name === "AbortError") {
       throw new Error("Clock calibration timed out.");
     }
     throw error instanceof Error ? error : new Error("Clock calibration network error.");
   } finally {
     clearTimeout(timer);
+    deps.signal?.removeEventListener("abort", onUserAbort);
   }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw calibrationAbortError();
+}
+
+function calibrationAbortError(): Error {
+  const error = new Error("Clock calibration was cancelled. The device clock was left unchanged.");
+  error.name = "AbortError";
+  return error;
+}
+
+function isAbortError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "name" in error && (error as { name: string }).name === "AbortError");
 }
 
 function parseTimeApi(payload: unknown): number {

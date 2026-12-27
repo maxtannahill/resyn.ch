@@ -260,4 +260,41 @@ describe("clock calibration network", () => {
     })).rejects.toThrow("timed out");
     expect(calibrationInFlight()).toBe(false);
   });
+
+  it("rejects a pre-aborted calibration without fetching", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetchMock = vi.fn();
+    await expect(calibrateClock({
+      fetch: fetchMock as unknown as typeof fetch,
+      online: () => true,
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(calibrationInFlight()).toBe(false);
+  });
+
+  it("aborts an in-flight sample fetch and leaves the in-flight guard clear", async () => {
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        reject(error);
+      });
+    }));
+    const controller = new AbortController();
+    const pending = calibrateClock({
+      fetch: fetchMock as unknown as typeof fetch,
+      online: () => true,
+      signal: controller.signal,
+      timeoutMs: 5000,
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      name: "AbortError",
+      message: "Clock calibration was cancelled. The device clock was left unchanged.",
+    });
+    expect(calibrationInFlight()).toBe(false);
+  });
 });

@@ -36,13 +36,22 @@ export function githubIconSvg(): string {
 export function renderTopHeader(online: boolean, toolsHtml: string): string {
   const offline = online ? "" : `<span class="offline-pill" role="status"><i></i>OFFLINE</span>`;
   return `<header class="top${online ? "" : " offline"}">
-        <a class="home-link" href="${homeHref()}" aria-label="resyn.ch home">${atomicLogoSvg()}<span class="home-name">resyn.ch</span></a>
-        ${offline}
+        <div class="top-brand">
+          <a class="home-link" href="${homeHref()}" aria-label="resyn.ch home">${atomicLogoSvg()}<span class="home-name">resyn.ch</span></a>
+          ${offline}
+        </div>
         <div class="tools"><a class="github-link" href="https://github.com/maxtannahill/resyn.ch" target="_blank" rel="noopener noreferrer" aria-label="View resyn.ch on GitHub">${githubIconSvg()}</a>${toolsHtml}</div>
       </header>`;
 }
 
-export function renderSetupRow(watchLabel: string, placeFlag: string, placeIso3: string, boostOn: boolean, boostDisabled: boolean): string {
+export function renderSetupRow(
+  watchLabel: string,
+  placeFlag: string,
+  placeIso3: string,
+  boostOn: boolean,
+  boostDisabled: boolean,
+  placeDetail = placeIso3,
+): string {
   return `<div class="setup-row">
           <button class="pill watch-pill" id="pick-watch" type="button">
             <span class="micro">WATCH</span>
@@ -50,7 +59,7 @@ export function renderSetupRow(watchLabel: string, placeFlag: string, placeIso3:
           </button>
           <button class="pill place-pill" id="pick-place" type="button">
             <span class="micro">PLACE</span>
-            <strong><span class="flag" aria-hidden="true">${placeFlag}</span> ${placeIso3}</strong>
+            <strong><span class="flag" aria-hidden="true">${placeFlag}</span><span class="place-iso">${placeIso3}</span><span class="place-full">${placeDetail}</span></strong>
           </button>
           <button class="pill boost ${boostOn ? "on" : ""}" id="boost" type="button" aria-pressed="${boostOn}" aria-label="Boost Signal" title="Boost Signal" ${boostDisabled ? "disabled" : ""}>
             <span class="micro">BOOST</span>

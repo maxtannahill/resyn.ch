@@ -28,5 +28,6 @@ describe("dialog and device accessibility helpers", () => {
     expect(dialogFocusTarget(true, "station")).toEqual({ kind: "restore", id: "station" });
     expect(dialogFocusTarget(true, "harmonic")).toEqual({ kind: "restore", id: "harmonic" });
     expect(dialogFocusTarget(true, "station")).not.toEqual({ kind: "initial" });
+    expect(dialogFocusTarget(true, null)).toEqual({ kind: "restore", id: null });
   });
 });

@@ -303,14 +303,8 @@ function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
 }
 
-export function fitWorldMap(svg: SVGSVGElement, width: number, height: number): void {
+export function fitWorldMap(svg: SVGSVGElement, width: number, height: number, fit: "meet" | "slice" = "slice"): void {
   if (width <= 0 || height <= 0) return;
-  const aspect = width / height;
-  if (aspect >= WORLD_VIEW.width / WORLD_VIEW.height) {
-    svg.setAttribute("viewBox", `0 0 ${WORLD_VIEW.width} ${WORLD_VIEW.height}`);
-    return;
-  }
-  const viewH = WORLD_VIEW.width / aspect;
-  const pad = (viewH - WORLD_VIEW.height) / 2;
-  svg.setAttribute("viewBox", `0 ${(-pad).toFixed(2)} ${WORLD_VIEW.width} ${viewH.toFixed(2)}`);
+  svg.setAttribute("viewBox", `0 0 ${WORLD_VIEW.width} ${WORLD_VIEW.height}`);
+  svg.setAttribute("preserveAspectRatio", `xMidYMid ${fit}`);
 }

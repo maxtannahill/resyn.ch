@@ -67,10 +67,13 @@ describe("connectivity status", () => {
   });
 
   it("puts Watch, Place, and Boost on one setup row with ISO place codes", () => {
-    const html = renderSetupRow("Citizen AT8020-54L", "🇸🇬", "SGP", false, false);
+    const html = renderSetupRow("Citizen AT8020-54L", "🇸🇬", "SGP", false, false, "Singapore");
     expect(html).toContain('class="setup-row"');
     expect(html).toContain("Citizen AT8020-54L");
     expect(html).toContain("SGP");
+    expect(html).toContain("Singapore");
+    expect(html).toContain('class="place-iso"');
+    expect(html).toContain('class="place-full"');
     expect(html).toContain('id="pick-watch"');
     expect(html).toContain('id="pick-place"');
     expect(html).toContain('id="boost"');
@@ -79,7 +82,6 @@ describe("connectivity status", () => {
     expect(html).toContain('class="micro">BOOST</span>');
     expect(html).toContain('class="micro">WATCH</span>');
     expect(html).toContain('class="micro">PLACE</span>');
-    expect(html).not.toContain("Singapore");
   });
 });
 

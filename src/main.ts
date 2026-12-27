@@ -16,7 +16,7 @@ import { LiveControl } from "./liveControl";
 import { detectDevice, DEVICES } from "./devices";
 import { buildInstructions, compactGuide } from "./instructions";
 import { unlockIosPlayback } from "./iosAudio";
-import { detectTimeZone, flagEmoji, locationForZone, offsetLabel as zoneOffsetLabel, searchLocations, sortLocationsByOffset, zoneOf } from "./locations";
+import { detectTimeZone, flagEmoji, locationForZone, offsetLabel as zoneOffsetLabel, searchLocations, sortLocationsByOffset, zoneOf, type LocationInfo } from "./locations";
 import { FALLBACK_SAMPLE_RATE, formatHz, profileFor, resolveRecommendation, validHarmonics, waveformForHarmonic } from "./recommend";
 import { paintSignalMonitor, renderSignalMonitor } from "./signalMonitor";
 import { startScope } from "./audioScope";
@@ -25,13 +25,43 @@ import { offlineSignalNote, readOnline, renderSetupRow, renderTopHeader, zoneSta
 import { summerTimeLabel, zonedParts } from "./time";
 import type { AppConfig, DeviceId, StationId, Waveform } from "./types";
 import { calibrateClock, formatCalibration } from "./calibration";
+import {
+  calibrateClockFromGps,
+  GPS_BAUD_RATE,
+  GPS_BAUD_RATES,
+  isGpsBaudRate,
+  isSerialPickerCancelled,
+  isWebSerialSupported,
+  type GpsBaudRate,
+} from "./gpsCalibration";
 import { resolveConfig, writePrefs } from "./prefs";
 import { baseUrlDefaults, clampOffsetMs, writeUrl } from "./urlState";
-import { groupWatchesByBrand, listenCity, searchWatches, watchById, type CityChoice, type WatchModel } from "./watches";
+import { groupWatchesByBrand, searchWatches, watchById, type CityChoice, type WatchModel } from "./watches";
 import { defaultTestSoundHost, playTestSound } from "./testSound";
 import { fitWorldMap, mapModel, neighborPlace, placeFromMapX, renderWorldMap } from "./worldMap";
 
 const DEFAULT_GAIN = 0.06;
+const DESKTOP_QUERY = "(min-width: 1024px)";
+const DESKTOP_DECK_FOCUS_IDS = new Set([
+  "calibrate",
+  "calibrate-reset",
+  "calibrate-gps",
+  "calibrate-gps-cancel",
+  "gps-baud",
+  "station",
+  "harmonic",
+  "wave",
+  "gain",
+  "offset",
+]);
+const STATION_PILLS: Array<{ id: StationId; label: string }> = [
+  { id: "wwvb", label: "WWVB 60 kHz" },
+  { id: "dcf77", label: "DCF77 77.5 kHz" },
+  { id: "msf", label: "MSF 60 kHz" },
+  { id: "jjy40", label: "JJY40 40 kHz" },
+  { id: "jjy60", label: "JJY60 60 kHz" },
+  { id: "bpc", label: "BPC 68.5 kHz" },
+];
 
 type Sheet = "watch" | "place" | "signal" | null;
 
@@ -46,15 +76,19 @@ const state = {
   sheet: null as Sheet,
   watchQuery: "",
   locationQuery: "",
-  showMs: false,
+  showMs: true,
   online: readOnline(),
   sampleRate: FALLBACK_SAMPLE_RATE,
   clockOffsetMs: 0,
   clockUncertaintyMs: 0,
   clockStatus: "Device clock",
   calibrating: false,
+  gpsBaudRate: GPS_BAUD_RATE as GpsBaudRate,
+  gpsWaiting: false,
 };
 
+let gpsAbort: AbortController | null = null;
+let httpAbort: AbortController | null = null;
 let sheetTriggerId: string | null = null;
 let restoreToggleFocus = false;
 
@@ -89,8 +123,11 @@ export function mountApp(): void {
   registerWorker();
   window.addEventListener("resize", fitMapPanel);
   window.addEventListener("orientationchange", fitMapPanel);
-  window.matchMedia("(min-width: 960px)").addEventListener("change", () => render());
-  window.matchMedia("(min-width: 960px) and (pointer: fine)").addEventListener("change", () => render());
+  window.matchMedia(DESKTOP_QUERY).addEventListener("change", () => {
+    if (desktopLayout() && state.sheet === "signal") state.sheet = null;
+    render();
+  });
+  window.matchMedia("(min-width: 1024px) and (pointer: fine)").addEventListener("change", () => render());
   window.addEventListener("online", syncOnline);
   window.addEventListener("offline", syncOnline);
   window.addEventListener("keydown", (event) => {
@@ -100,16 +137,20 @@ export function mountApp(): void {
       closeSheet();
       return;
     }
-    const panel = document.querySelector<HTMLElement>(".sheet-panel");
+    const panel = document.querySelector<HTMLElement>(".sheet-panel, .drawer-shell.signal-open");
     if (panel) trapTabKey(event, panel);
   });
   window.setInterval(() => {
-    if (!transmitter.running) paintClock(wallNow());
+    if (!transmitter.running && !state.calibrating) paintClock(wallNow());
   }, 50);
 }
 
 export function getClockOffsetMs(): number {
   return state.clockOffsetMs;
+}
+
+export function getOpenSheet(): Sheet {
+  return state.sheet;
 }
 
 function wallOffsetMs(): number {
@@ -202,14 +243,25 @@ function guideContext() {
   return { place, watch, rec, profile, listen, temporaryCity };
 }
 
+function toneLabel(): string {
+  const profile = activeProfile();
+  return `${formatHz(profile.baseHz)} · harmonic ${profile.harmonic}`;
+}
+
 function render(): void {
-  const sheetAlreadyOpen = Boolean(state.sheet && document.querySelector(".sheet-panel"));
+  const detailsHadFocus = Boolean(
+    state.sheet === "signal"
+    && document.activeElement instanceof HTMLElement
+    && document.activeElement.closest(".drawer-shell"),
+  );
+  if (desktopLayout() && state.sheet === "signal") state.sheet = null;
+  const sheetAlreadyOpen = Boolean(state.sheet && (document.querySelector(".sheet-panel") || document.querySelector(".drawer-shell.signal-open")));
   const activeId = document.activeElement instanceof HTMLElement ? document.activeElement.id || null : null;
   if (activeId === "toggle") restoreToggleFocus = true;
   const rec = currentRecommendation();
   if (state.config.boost && !rec.boostAvailable) state.config.boost = undefined;
   const { place, watch, profile, listen, temporaryCity } = guideContext();
-  const steps = compactGuide({
+  const compact = compactGuide({
     device: state.config.device,
     watch,
     home: rec.home,
@@ -220,60 +272,97 @@ function render(): void {
     unsupportedHomeOffset: rec.unsupportedHomeOffset,
     date: wallNow(),
   });
+  const steps = buildInstructions({
+    device: state.config.device,
+    watch,
+    station: profile.station,
+    home: rec.home,
+    listen,
+    temporaryCity,
+    locationName: place.name,
+    timeZone: zoneOf(state.config.loc),
+    unsupportedHomeOffset: rec.unsupportedHomeOffset,
+    date: wallNow(),
+  });
   const running = transmitter.running;
   const syncPending = live.transitioning;
   const flag = flagEmoji(place);
   const dst = summerTimeLabel(wallNow(), zoneOf(state.config.loc));
+  const serialOk = isWebSerialSupported();
+  const station = STATIONS[profile.station];
+  const signalOpen = state.sheet === "signal";
 
   app!.innerHTML = `
-    <main class="screen">
+    <main class="screen ${signalOpen ? "signal-open" : ""}">
       ${renderStatusRegion()}
-      ${renderTopHeader(state.online, `
+      <div class="topbar">
+        ${renderTopHeader(state.online, `
           <button class="icon-btn" id="advanced" type="button" aria-label="Signal details" title="Signal details">${slidersIcon()}</button>
         `)}
+        <nav class="station-pills" aria-label="Station">
+          ${STATION_PILLS.map((pill) => {
+            const supported = watch.stations.includes(pill.id);
+            const on = profile.station === pill.id;
+            return `<button class="station-pill ${on ? "on" : ""}" id="station-pill-${pill.id}" type="button" data-station="${pill.id}" ${supported ? "" : "disabled"} aria-pressed="${on}">${escapeHtml(pill.label)}</button>`;
+          }).join("")}
+        </nav>
+      </div>
 
-      <section class="readout">
-        <button class="clock" id="clock-toggle" type="button" aria-label="Toggle milliseconds">
-          <span class="date" id="date">---- -- --</span>
-          <span class="time-row">
-            <span class="time" id="time">--:--:--</span>
-            <span class="ms ${state.showMs ? "" : "hidden"}" id="ms">.000</span>
-          </span>
-        </button>
-        <p class="zone-row">
-          <span class="zone ${state.online ? "" : "offline"}" id="zone">${escapeHtml(zoneStatusText(place.name, offsetLabel(zoneOf(state.config.loc)), state.online))}</span>
-          ${state.clockOffsetMs !== 0 ? `<span class="cal-badge" id="cal-badge" title="${escapeAttr(formatCalibration(state.clockOffsetMs, state.clockUncertaintyMs))}">CAL</span>` : ""}
-          <span class="dst desktop-dst ${dst === "SUMMER" ? "on" : ""}">${dst === "SUMMER" ? "SUMMER" : ""}</span>
-        </p>
-      </section>
+      <section class="hero-card">
+        <section class="readout">
+          <p class="micro date-label">DATE</p>
+          <button class="clock" id="clock-toggle" type="button" aria-label="Toggle milliseconds">
+            <span class="date" id="date">---- -- --</span>
+            <span class="time-row">
+              <span class="time" id="time">--:--:--</span>
+              <span class="ms ${state.showMs ? "" : "hidden"}" id="ms">.000</span>
+            </span>
+          </button>
+          <p class="zone-row">
+            <span class="zone ${state.online ? "" : "offline"}" id="zone">${escapeHtml(zoneStatusText(place.name, offsetLabel(zoneOf(state.config.loc)), state.online))}</span>
+            ${state.clockOffsetMs !== 0 ? `<span class="cal-badge" id="cal-badge" title="${escapeAttr(formatCalibration(state.clockOffsetMs, state.clockUncertaintyMs))}">CAL</span>` : ""}
+            <span class="dst desktop-dst ${dst === "SUMMER" ? "on" : ""}">${dst === "SUMMER" ? "SUMMER" : ""}</span>
+          </p>
+        </section>
 
-      <section class="setup">
-        ${renderSetupRow(
-          `${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}`,
-          flag,
-          escapeHtml(place.iso3),
-          Boolean(rec.boost),
-          !rec.boostAvailable,
-        )}
-        <div class="device-row" role="radiogroup" aria-label="Device">
-          ${DEVICES.map((item) => `
-            <button class="device-btn ${state.config.device === item.id ? "on" : ""}" type="button" role="radio" data-device="${item.id}" aria-checked="${state.config.device === item.id}" tabindex="${deviceRadioTabIndex(state.config.device === item.id)}" aria-label="${escapeAttr(item.name)}" title="${escapeAttr(item.name)}">
-              ${deviceIcon(item.id)}
-              <span>${escapeHtml(deviceShort(item.id))}</span>
-            </button>
-          `).join("")}
-        </div>
-        ${renderTestSoundButton(running)}
+        <section class="setup">
+          ${renderSetupRow(
+            `${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}`,
+            flag,
+            escapeHtml(place.iso3),
+            Boolean(rec.boost),
+            !rec.boostAvailable,
+            escapeHtml(placeDetail(place)),
+          )}
+          <div class="output-row">
+            <div class="device-row" role="radiogroup" aria-label="Device">
+              ${DEVICES.map((item) => `
+                <button class="device-btn ${state.config.device === item.id ? "on" : ""}" type="button" role="radio" data-device="${item.id}" aria-checked="${state.config.device === item.id}" tabindex="${deviceRadioTabIndex(state.config.device === item.id)}" aria-label="${escapeAttr(item.name)}" title="${escapeAttr(item.name)}">
+                  ${deviceIcon(item.id)}
+                  <span>${escapeHtml(deviceShort(item.id))}</span>
+                </button>
+              `).join("")}
+            </div>
+            ${renderTestSoundButton(running)}
+          </div>
+        </section>
+
+        <section class="action">
+          ${renderSyncAction(running, syncPending)}
+        </section>
       </section>
 
       <section class="stage">
         <ol class="guide" id="guide">
-          ${steps.map((step, index) => `<li><span>${index + 1}</span><p>${escapeHtml(step)}</p></li>`).join("")}
+          ${compact.map((step, index) => `<li><span>${index + 1}</span><p>${escapeHtml(step)}</p></li>`).join("")}
         </ol>
-        <div class="map-panel" id="map" tabindex="${desktopMapEnabled() ? "0" : "-1"}" aria-label="World map">
-          ${renderWorldMap(mapModel(state.config.loc, profile.station, running))}
-          ${renderRouteChips(place, offsetLabel(zoneOf(state.config.loc)), watchCityChip(watch, listen, temporaryCity))}
-          <p class="map-hint">DRAG MAP TO CHANGE TIME ZONE</p>
+        <div class="map-stack">
+          <div class="map-panel" id="map" tabindex="${desktopMapEnabled() ? "0" : "-1"}" aria-label="World map">
+            ${renderWorldMap(mapModel(state.config.loc, profile.station, running))}
+            ${renderRouteChips(place, offsetLabel(zoneOf(state.config.loc)), watchCityChip(watch, listen, temporaryCity))}
+            <p class="map-hint">DRAG MAP TO CHANGE TIME ZONE</p>
+          </div>
+          ${renderSignalMonitor(profile.station, monitorReference(), running, 0, toneLabel())}
         </div>
         ${renderPlacementPanel(placementReminder({
           watch,
@@ -286,22 +375,127 @@ function render(): void {
         }))}
       </section>
 
-      ${desktopMonitorEnabled() ? renderSignalMonitor(profile.station, monitorReference(), running, 0) : ""}
-
-      <section class="action">
-        ${renderSyncAction(running, syncPending)}
-      </section>
+      <div class="drawer-shell ${signalOpen ? "signal-open" : ""}" ${signalOpen && !desktopLayout() ? dialogPanelAttrs("Signal details") : ""}>
+        <header class="sheet-head drawer-head">
+          <p class="micro">SIGNAL DETAILS</p>
+          <button class="icon-btn" id="close-details" data-close="1" type="button" aria-label="Close">${closeIcon()}</button>
+        </header>
+        <div class="drawer-body">
+        <div class="drawer-main">
+        <div class="drawer-copy">
+          <p class="signal-copy">${escapeHtml(rec.reason)}</p>
+          ${rec.unsupportedHomeOffset ? `<p class="signal-copy">${escapeHtml(`No selectable city for this offset. After sync, set ${rec.home.code} (${rec.home.hint}) and manually adjust by ${rec.unsupportedHomeOffset.deltaMinutes > 0 ? "+" : "−"}${Math.abs(rec.unsupportedHomeOffset.deltaMinutes)} minutes.`)}</p>` : ""}
+          ${offlineSignalNote(state.online) ? `<p class="signal-copy offline-copy">${escapeHtml(offlineSignalNote(state.online) ?? "")}</p>` : ""}
+          ${rec.boost ? `<p class="signal-copy boost-copy">${escapeHtml(boostPathCopy(watch, listen, rec.home))}</p>` : ""}
+        </div>
+        <section class="deck-card cal-card" aria-label="Clock calibration">
+          <p class="micro">CALIBRATION</p>
+          <div class="calibrate-row">
+            <button class="sync" id="calibrate" type="button" ${state.calibrating && state.gpsWaiting ? "disabled" : ""}>
+              <span class="sync-label">${clockIconSvg()}${state.calibrating && !state.gpsWaiting ? "CANCEL CALIBRATION" : "CALIBRATE CLOCK"}</span>
+            </button>
+            <button class="test-sound" id="calibrate-reset" type="button" ${state.calibrating || (state.clockOffsetMs === 0 && state.clockUncertaintyMs === 0) ? "disabled" : ""}>RESET</button>
+          </div>
+          <div class="gps-calibrate-row">
+            <button class="gps-btn" id="calibrate-gps" type="button" ${!serialOk || state.calibrating ? "disabled" : ""}>
+              ${usbIconSvg()}
+              <span>${state.gpsWaiting ? "WAITING FOR FIX…" : "CALIBRATE VIA USB GPS"}</span>
+            </button>
+            <label class="gps-baud ${!serialOk || state.calibrating ? "is-disabled" : ""}" for="gps-baud">
+              <span>Baud</span>
+              <select id="gps-baud" aria-label="USB GPS baud rate" ${!serialOk || state.calibrating ? "disabled" : ""}>
+                ${GPS_BAUD_RATES.map((rate) => `<option value="${rate}" ${state.gpsBaudRate === rate ? "selected" : ""}>${rate}</option>`).join("")}
+              </select>
+            </label>
+            ${state.gpsWaiting ? `<button class="test-sound" id="calibrate-gps-cancel" type="button">CANCEL</button>` : ""}
+          </div>
+          ${serialOk ? "" : `<p class="gps-hint">USB GPS requires Web Serial (Desktop Chrome / Edge)</p>`}
+          <p class="clock-status-pill" id="calibrate-status">${escapeHtml(state.clockStatus)}</p>
+        </section>
+        <section class="deck-card details-card" aria-label="Signal details">
+          <p class="micro">SIGNAL DETAILS</p>
+          <dl class="spec">
+            <div><dt>STATION</dt><dd>${escapeHtml(station.name)}</dd></div>
+            <div><dt>CARRIER</dt><dd>${escapeHtml(station.carrierLabel)}</dd></div>
+            <div><dt>TONE</dt><dd>${escapeHtml(formatHz(profile.baseHz))} · harmonic ${profile.harmonic}</dd></div>
+            <div><dt>TIME</dt><dd>${escapeHtml(station.timeLabel)}</dd></div>
+            <div><dt>CITY</dt><dd>${escapeHtml(watch.family === "junghans-mega" ? "Autoscan · no city code" : `${listen.code} · ${listen.hint}`)}</dd></div>
+            <div><dt>SEASON</dt><dd>${summerTimeLabel(wallNow(), zoneOf(state.config.loc))}</dd></div>
+          </dl>
+        </section>
+        <section class="deck-card overrides-card" aria-label="Manual overrides">
+          <p class="micro">MANUAL OVERRIDES</p>
+          <div class="advanced-grid">
+            <label>Station<select id="station"></select></label>
+            <div class="override-pair">
+              <label>Harmonic<select id="harmonic"></select></label>
+              <label>Waveform
+                <select id="wave">
+                  <option value="square">Square</option>
+                  <option value="sawtooth">Sawtooth</option>
+                </select>
+              </label>
+            </div>
+            <label class="gain-label">Gain<input id="gain" type="range" min="0.01" max="0.4" step="0.01" /></label>
+            <label>Offset ms<input id="offset" type="number" min="-5000" max="5000" step="1" /></label>
+          </div>
+        </section>
+        <div class="drawer-frame">
+          <p class="micro bits-label">MINUTE FRAME</p>
+          <div class="bits" id="bits" aria-hidden="true"></div>
+        </div>
+        </div>
+        <aside class="steps-rail" aria-label="Full steps">
+          <header class="steps-head">
+            <p class="micro">FULL STEPS</p>
+            <span class="steps-pill">1–${steps.length}</span>
+          </header>
+          <ol class="full-steps">
+            ${steps.map((step, index) => `
+              <li>
+                <p class="step-title"><span class="step-num">${String(index + 1).padStart(2, "0")}</span><strong>${escapeHtml(step.title)}</strong></p>
+                <p class="step-detail">${escapeHtml(step.detail)}</p>
+              </li>
+            `).join("")}
+          </ol>
+        </aside>
+        </div>
+      </div>
+      ${signalOpen && !desktopLayout() ? `<div class="sheet drawer-backdrop" data-close="1"></div>` : ""}
     </main>
     <div id="sheet-root"></div>
   `;
 
   bindScreen();
+  bindInstrumentControls();
+  fillAdvanced();
   document.querySelector("#sheet-root")?.addEventListener("click", onSheetRootClick);
+  document.querySelector(".drawer-backdrop")?.addEventListener("click", () => closeSheet());
   persist();
   fitMapPanel();
   paintClock(wallNow());
-  if (desktopMonitorEnabled()) startScope();
-  if (state.sheet) openSheet(state.sheet, sheetAlreadyOpen, activeId);
+  if (document.querySelector("#signal-monitor")) startScope();
+  if (state.sheet === "watch" || state.sheet === "place") openSheet(state.sheet, sheetAlreadyOpen, activeId);
+  else if (signalOpen) restoreDialogFocus(document.querySelector(".drawer-shell") ?? document.body, activeId);
+  else if (desktopLayout() && (detailsHadFocus || activeId === "close-details" || activeId === "advanced")) {
+    focusFirstVisibleControl(["calibrate", "station", "pick-watch", "toggle"]);
+  }
+  else if (
+    state.gpsWaiting
+    && (activeId === "calibrate-gps" || activeId === "calibrate-gps-cancel")
+    && isVisibleControl(document.querySelector<HTMLElement>("#calibrate-gps-cancel"))
+  ) {
+    focusIfVisible(document.querySelector<HTMLElement>("#calibrate-gps-cancel"));
+  }
+  else if ((activeId === "calibrate-gps-cancel" || activeId === "calibrate-gps") && isVisibleControl(document.querySelector<HTMLElement>("#calibrate-gps"))) {
+    focusIfVisible(document.querySelector<HTMLElement>("#calibrate-gps"));
+  }
+  else if (!desktopLayout() && state.sheet !== "signal" && activeId && (DESKTOP_DECK_FOCUS_IDS.has(activeId) || activeId === "advanced")) {
+    focusFirstVisibleControl(["advanced", "toggle"]);
+  }
+  else if (activeId && isVisibleControl(document.getElementById(activeId))) {
+    document.getElementById(activeId)?.focus();
+  }
   else if (restoreToggleFocus) {
     const toggle = document.querySelector<HTMLButtonElement>("#toggle");
     if (toggle && !toggle.disabled) {
@@ -320,12 +514,12 @@ function syncOnline(): void {
 }
 
 function bindScreen(): void {
-  document.querySelector("#pick-watch")?.addEventListener("click", (event) => {
+  document.querySelector("#pick-watch")?.addEventListener("click", () => {
     sheetTriggerId = "pick-watch";
     state.watchQuery = "";
     openSheet("watch");
   });
-  document.querySelector("#pick-place")?.addEventListener("click", (event) => {
+  document.querySelector("#pick-place")?.addEventListener("click", () => {
     sheetTriggerId = "pick-place";
     state.locationQuery = "";
     openSheet("place");
@@ -339,7 +533,7 @@ function bindScreen(): void {
     restartLiveAudio();
   });
   document.querySelector(".device-row")?.addEventListener("keydown", (event) => onDeviceKeydown(event as KeyboardEvent));
-  document.querySelector("#advanced")?.addEventListener("click", (event) => {
+  document.querySelector("#advanced")?.addEventListener("click", () => {
     sheetTriggerId = "advanced";
     openSheet("signal");
   });
@@ -360,7 +554,78 @@ function bindScreen(): void {
   });
   document.querySelector("#toggle")?.addEventListener("click", () => void toggleSync());
   document.querySelector("#test-sound")?.addEventListener("click", () => void onTestSound());
+  document.querySelector(".station-pills")?.addEventListener("click", (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-station]");
+    const next = button?.dataset.station as StationId | undefined;
+    if (!next || button?.disabled) return;
+    if (activeStation() === next) return;
+    state.config.station = next;
+    state.config.harmonic = undefined;
+    render();
+    restartLiveAudio();
+  });
+  document.querySelector(".drawer-head [data-close]")?.addEventListener("click", () => closeSheet());
   bindDesktopMap();
+}
+
+function bindInstrumentControls(): void {
+  document.querySelector("#station")?.addEventListener("change", (event) => {
+    state.config.station = (event.target as HTMLSelectElement).value as StationId;
+    state.config.harmonic = undefined;
+    render();
+    restartLiveAudio();
+  });
+  document.querySelector("#harmonic")?.addEventListener("change", (event) => {
+    state.config.harmonic = Number((event.target as HTMLSelectElement).value);
+    render();
+    restartLiveAudio();
+  });
+  document.querySelector("#wave")?.addEventListener("change", (event) => {
+    const next = (event.target as HTMLSelectElement).value as Waveform;
+    state.config.wave = next;
+    if (next === "square" && state.config.harmonic && state.config.harmonic % 2 === 0) {
+      state.config.harmonic = undefined;
+    }
+    render();
+    restartLiveAudio();
+  });
+  document.querySelector("#gain")?.addEventListener("input", (event) => {
+    const input = event.target as HTMLInputElement;
+    state.config.gain = Number(input.value);
+    paintGain(input);
+    persist();
+    if (transmitter.running) live.setGain(state.config.gain ?? DEFAULT_GAIN);
+  });
+  const applyManualOffset = (event: Event) => {
+    const input = event.target as HTMLInputElement;
+    const next = clampOffsetMs(input.value);
+    if (next === null) {
+      input.value = String(state.config.offset ?? 0);
+      return;
+    }
+    const previous = state.config.offset ?? 0;
+    state.config.offset = next;
+    input.value = String(next);
+    persist();
+    paintClock(wallNow());
+    if (next !== previous) restartLiveAudio();
+  };
+  document.querySelector("#offset")?.addEventListener("change", applyManualOffset);
+  document.querySelector("#offset")?.addEventListener("blur", applyManualOffset);
+  document.querySelector("#calibrate")?.addEventListener("click", () => {
+    if (httpAbort) {
+      httpAbort.abort();
+      return;
+    }
+    void runCalibration();
+  });
+  document.querySelector("#calibrate-reset")?.addEventListener("click", () => resetCalibration());
+  document.querySelector("#gps-baud")?.addEventListener("change", (event) => {
+    const next = Number((event.target as HTMLSelectElement).value);
+    if (isGpsBaudRate(next)) state.gpsBaudRate = next;
+  });
+  document.querySelector("#calibrate-gps")?.addEventListener("click", () => void runGpsCalibration());
+  document.querySelector("#calibrate-gps-cancel")?.addEventListener("click", () => gpsAbort?.abort());
 }
 
 async function onTestSound(): Promise<void> {
@@ -376,12 +641,12 @@ async function onTestSound(): Promise<void> {
   }
 }
 
-function desktopMapEnabled(): boolean {
-  return window.matchMedia("(min-width: 960px) and (pointer: fine)").matches;
+function desktopLayout(): boolean {
+  return window.matchMedia(DESKTOP_QUERY).matches;
 }
 
-function desktopMonitorEnabled(): boolean {
-  return window.matchMedia("(min-width: 960px)").matches;
+function desktopMapEnabled(): boolean {
+  return window.matchMedia("(min-width: 1024px) and (pointer: fine)").matches;
 }
 
 function bindDesktopMap(): void {
@@ -461,12 +726,21 @@ async function resetHome(): Promise<void> {
   state.sheet = null;
   state.watchQuery = "";
   state.locationQuery = "";
-  state.showMs = false;
+  state.showMs = true;
   render();
 }
 
 function openSheet(kind: Exclude<Sheet, null>, alreadyOpen = false, activeId: string | null = null): void {
   state.sheet = kind;
+  if (kind === "signal") {
+    render();
+    const panel = document.querySelector<HTMLElement>(".drawer-shell");
+    if (!panel) return;
+    const target = dialogFocusTarget(alreadyOpen, activeId);
+    if (target.kind === "initial") focusDialog(panel);
+    if (target.kind === "restore") restoreDialogFocus(panel, target.id);
+    return;
+  }
   const root = document.querySelector("#sheet-root");
   if (!root) return;
   root.innerHTML = sheetMarkup(kind);
@@ -484,6 +758,7 @@ function closeSheet(): void {
   if (root) root.innerHTML = "";
   const triggerId = sheetTriggerId;
   sheetTriggerId = null;
+  render();
   if (triggerId) document.getElementById(triggerId)?.focus();
 }
 
@@ -494,7 +769,7 @@ function sheetMarkup(kind: Exclude<Sheet, null>): string {
         <section class="sheet-panel" ${dialogPanelAttrs("Choose watch")}>
           <header class="sheet-head">
             <p class="micro">WATCH</p>
-            <button class="icon-btn" data-close="1" type="button" aria-label="Close">${closeIcon()}</button>
+            <button class="icon-btn" id="close-watch" data-close="1" type="button" aria-label="Close">${closeIcon()}</button>
           </header>
           <input class="search" id="watch-search" placeholder="Search model or brand" value="${escapeAttr(state.watchQuery)}" />
           <div class="sheet-list" id="watch-list">${watchRows()}</div>
@@ -502,81 +777,15 @@ function sheetMarkup(kind: Exclude<Sheet, null>): string {
       </div>
     `;
   }
-  if (kind === "place") {
-    return `
-      <div class="sheet" data-close="1">
-        <section class="sheet-panel" ${dialogPanelAttrs("Choose place")}>
-          <header class="sheet-head">
-            <p class="micro">PLACE</p>
-            <button class="icon-btn" data-close="1" type="button" aria-label="Close">${closeIcon()}</button>
-          </header>
-          <input class="search" id="location-search" placeholder="Search city" value="${escapeAttr(state.locationQuery)}" />
-          <div class="sheet-list" id="location-list">${locationRows()}</div>
-        </section>
-      </div>
-    `;
-  }
-  return signalSheet();
-}
-
-function signalSheet(): string {
-  const { place, watch, rec, profile, listen, temporaryCity } = guideContext();
-  const station = STATIONS[profile.station];
-  const steps = buildInstructions({
-    device: state.config.device,
-    watch,
-    station: profile.station,
-    home: rec.home,
-    listen,
-    temporaryCity,
-    locationName: place.name,
-    timeZone: zoneOf(state.config.loc),
-    unsupportedHomeOffset: rec.unsupportedHomeOffset,
-    date: wallNow(),
-  });
   return `
     <div class="sheet" data-close="1">
-      <section class="sheet-panel signal-panel" ${dialogPanelAttrs("Signal details")}>
+      <section class="sheet-panel" ${dialogPanelAttrs("Choose place")}>
         <header class="sheet-head">
-          <p class="micro">SIGNAL DETAILS</p>
-          <button class="icon-btn" data-close="1" type="button" aria-label="Close">${closeIcon()}</button>
+          <p class="micro">PLACE</p>
+          <button class="icon-btn" id="close-place" data-close="1" type="button" aria-label="Close">${closeIcon()}</button>
         </header>
-        <p class="signal-copy">${escapeHtml(rec.reason)}</p>
-        ${rec.unsupportedHomeOffset ? `<p class="signal-copy">${escapeHtml(`No selectable city for this offset. After sync, set ${rec.home.code} (${rec.home.hint}) and manually adjust by ${rec.unsupportedHomeOffset.deltaMinutes > 0 ? "+" : "−"}${Math.abs(rec.unsupportedHomeOffset.deltaMinutes)} minutes.`)}</p>` : ""}
-        ${offlineSignalNote(state.online) ? `<p class="signal-copy offline-copy">${escapeHtml(offlineSignalNote(state.online) ?? "")}</p>` : ""}
-        ${rec.boost ? `<p class="signal-copy boost-copy">${escapeHtml(boostPathCopy(watch, listen, rec.home))}</p>` : ""}
-        <dl class="spec">
-          <div><dt>STATION</dt><dd>${escapeHtml(station.name)}</dd></div>
-          <div><dt>CARRIER</dt><dd>${escapeHtml(station.carrierLabel)}</dd></div>
-          <div><dt>TONE</dt><dd>${escapeHtml(formatHz(profile.baseHz))} · harmonic ${profile.harmonic}</dd></div>
-          <div><dt>TIME</dt><dd>${escapeHtml(station.timeLabel)}</dd></div>
-          <div><dt>CITY</dt><dd>${escapeHtml(watch.family === "junghans-mega" ? "Autoscan · no city code" : `${listen.code} · ${listen.hint}`)}</dd></div>
-          <div><dt>SEASON</dt><dd>${summerTimeLabel(wallNow(), zoneOf(state.config.loc))}</dd></div>
-          <div><dt>CLOCK</dt><dd id="calibrate-status">${escapeHtml(state.clockStatus)}</dd></div>
-        </dl>
-        <div class="calibrate-row">
-          <button class="sync" id="calibrate" type="button" ${state.calibrating ? "disabled" : ""}>${state.calibrating ? "CALIBRATING…" : "CALIBRATE CLOCK"}</button>
-          <button class="test-sound" id="calibrate-reset" type="button" ${state.clockOffsetMs === 0 && state.clockUncertaintyMs === 0 ? "disabled" : ""}>RESET</button>
-        </div>
-        <div class="advanced-grid">
-          <label>Station<select id="station"></select></label>
-          <label>Harmonic<select id="harmonic"></select></label>
-          <label>Waveform
-            <select id="wave">
-              <option value="square">Square</option>
-              <option value="sawtooth">Sawtooth</option>
-            </select>
-          </label>
-          <label>Gain<input id="gain" type="range" min="0.01" max="0.4" step="0.01" /></label>
-          <label>Offset ms<input id="offset" type="number" min="-5000" max="5000" step="1" /></label>
-        </div>
-        <p class="micro bits-label">MINUTE FRAME</p>
-        <p class="micro" id="bits-summary">Minute frame starts with sync</p>
-        <div class="bits" id="bits" aria-hidden="true"></div>
-        <p class="micro">FULL STEPS</p>
-        <ol class="full-steps">
-          ${steps.map((step) => `<li><strong>${escapeHtml(step.title)}</strong><span>${escapeHtml(step.detail)}</span></li>`).join("")}
-        </ol>
+        <input class="search" id="location-search" placeholder="Search city" value="${escapeAttr(state.locationQuery)}" />
+        <div class="sheet-list" id="location-list">${locationRows()}</div>
       </section>
     </div>
   `;
@@ -622,77 +831,84 @@ function bindSheet(kind: Exclude<Sheet, null>): void {
       restartLiveAudio();
     });
   }
-  if (kind === "signal") {
-    fillAdvanced();
-    document.querySelector("#station")?.addEventListener("change", (event) => {
-      state.config.station = (event.target as HTMLSelectElement).value as StationId;
-      state.config.harmonic = undefined;
-      render();
-      restartLiveAudio();
-    });
-    document.querySelector("#harmonic")?.addEventListener("change", (event) => {
-      state.config.harmonic = Number((event.target as HTMLSelectElement).value);
-      render();
-      restartLiveAudio();
-    });
-    document.querySelector("#wave")?.addEventListener("change", (event) => {
-      const next = (event.target as HTMLSelectElement).value as Waveform;
-      state.config.wave = next;
-      if (next === "square" && state.config.harmonic && state.config.harmonic % 2 === 0) {
-        state.config.harmonic = undefined;
-      }
-      render();
-      restartLiveAudio();
-    });
-    document.querySelector("#gain")?.addEventListener("input", (event) => {
-      state.config.gain = Number((event.target as HTMLInputElement).value);
-      persist();
-      if (transmitter.running) live.setGain(state.config.gain ?? DEFAULT_GAIN);
-    });
-    const applyManualOffset = (event: Event) => {
-      const input = event.target as HTMLInputElement;
-      const next = clampOffsetMs(input.value);
-      if (next === null) {
-        input.value = String(state.config.offset ?? 0);
-        return;
-      }
-      const previous = state.config.offset ?? 0;
-      state.config.offset = next;
-      input.value = String(next);
-      persist();
-      paintClock(wallNow());
-      if (next !== previous) restartLiveAudio();
-    };
-    document.querySelector("#offset")?.addEventListener("change", applyManualOffset);
-    document.querySelector("#offset")?.addEventListener("blur", applyManualOffset);
-    document.querySelector("#calibrate")?.addEventListener("click", () => void runCalibration());
-    document.querySelector("#calibrate-reset")?.addEventListener("click", () => resetCalibration());
-  }
 }
 
 async function runCalibration(): Promise<void> {
+  if (httpAbort) {
+    httpAbort.abort();
+    return;
+  }
   if (state.calibrating) return;
+  const previousStatus = state.clockStatus;
+  const previousOffsetMs = state.clockOffsetMs;
+  const previousUncertaintyMs = state.clockUncertaintyMs;
   state.calibrating = true;
+  state.gpsWaiting = false;
   state.clockStatus = "Calibrating…";
+  httpAbort = new AbortController();
   render();
   try {
-    const result = await calibrateClock();
-    state.clockOffsetMs = result.offsetMs;
-    state.clockUncertaintyMs = result.uncertaintyMs;
-    state.clockStatus = `${formatCalibration(result.offsetMs, result.uncertaintyMs)} · ${result.source} · ${result.sampleCount} samples`;
-    announceStatus(state.clockStatus);
-    restartLiveAudio();
+    const result = await calibrateClock({ signal: httpAbort.signal });
+    applyCalibrationResult(result);
   } catch (error) {
-    state.clockStatus = error instanceof Error ? error.message : "Clock calibration failed. The device clock was left unchanged.";
-    announceStatus(state.clockStatus);
+    if (httpAbort?.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+      state.clockOffsetMs = previousOffsetMs;
+      state.clockUncertaintyMs = previousUncertaintyMs;
+      state.clockStatus = previousStatus;
+      announceStatus(previousStatus);
+    } else {
+      state.clockStatus = error instanceof Error ? error.message : "Clock calibration failed. The device clock was left unchanged.";
+      announceStatus(state.clockStatus);
+    }
   } finally {
+    httpAbort = null;
     state.calibrating = false;
     render();
     paintClock(wallNow());
   }
 }
 
+async function runGpsCalibration(): Promise<void> {
+  if (state.calibrating) return;
+  const previousStatus = state.clockStatus;
+  state.calibrating = true;
+  state.gpsWaiting = true;
+  state.clockStatus = "Waiting for USB GPS fix…";
+  gpsAbort = new AbortController();
+  render();
+  announceStatus(state.clockStatus);
+  try {
+    const result = await calibrateClockFromGps({
+      baudRate: state.gpsBaudRate,
+      signal: gpsAbort.signal,
+    });
+    applyCalibrationResult(result);
+  } catch (error) {
+    if (isSerialPickerCancelled(error)) {
+      state.clockStatus = previousStatus;
+    } else {
+      state.clockStatus = error instanceof Error ? error.message : "USB GPS calibration failed. The device clock was left unchanged.";
+      announceStatus(state.clockStatus);
+    }
+  } finally {
+    gpsAbort = null;
+    state.calibrating = false;
+    state.gpsWaiting = false;
+    render();
+    paintClock(wallNow());
+  }
+}
+
+function applyCalibrationResult(result: { offsetMs: number; uncertaintyMs: number; sampleCount: number; source: string }): void {
+  state.clockOffsetMs = result.offsetMs;
+  state.clockUncertaintyMs = result.uncertaintyMs;
+  state.clockStatus = `${formatCalibration(result.offsetMs, result.uncertaintyMs)} · ${result.source} · ${result.sampleCount} samples`;
+  announceStatus(state.clockStatus);
+  restartLiveAudio();
+}
+
 function resetCalibration(): void {
+  if (state.calibrating) return;
   state.clockOffsetMs = 0;
   state.clockUncertaintyMs = 0;
   state.clockStatus = "Device clock";
@@ -748,10 +964,21 @@ function fillAdvanced(): void {
     harmonic.value = String(profile.harmonic);
   }
   if (wave) wave.value = activeWave();
-  if (gain) gain.value = String(state.config.gain ?? DEFAULT_GAIN);
+  if (gain) {
+    gain.value = String(state.config.gain ?? DEFAULT_GAIN);
+    paintGain(gain);
+  }
   if (offset) offset.value = String(state.config.offset ?? 0);
   const bits = document.querySelector("#bits");
   if (bits && !transmitter.running) bits.innerHTML = `<span class="idle-bits">Starts with sync</span>`;
+}
+
+function paintGain(input: HTMLInputElement): void {
+  const min = Number(input.min);
+  const max = Number(input.max);
+  const value = Number(input.value);
+  const pct = ((value - min) / (max - min)) * 100;
+  input.style.setProperty("--gain-fill", `${pct}%`);
 }
 
 async function toggleSync(): Promise<void> {
@@ -779,6 +1006,7 @@ function clearOverrides(): void {
 }
 
 function paintClock(date: Date): void {
+  if (typeof document === "undefined") return;
   const parts = zonedParts(date, zoneOf(state.config.loc));
   const dateEl = document.querySelector("#date");
   const timeEl = document.querySelector("#time");
@@ -797,8 +1025,8 @@ function paintClock(date: Date): void {
     dst.textContent = summer ? "SUMMER" : "";
     dst.classList.toggle("on", summer);
   }
-  if (desktopMonitorEnabled()) {
-    paintSignalMonitor(activeProfile().station, monitorReference(), transmitter.running, 0);
+  if (document.querySelector("#signal-monitor")) {
+    paintSignalMonitor(activeProfile().station, monitorReference(), transmitter.running, 0, toneLabel());
   }
 }
 
@@ -815,8 +1043,6 @@ function paintLive(second: number, symbol: string, symbols: string[], elapsedMs:
     const total = Math.floor(elapsedMs / 1000);
     elapsed.textContent = `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
   }
-  const summary = document.querySelector("#bits-summary");
-  if (summary) summary.textContent = `${activeProfile().station.toUpperCase()} minute frame · ${second}/60s · ${symbol}`;
   const bits = document.querySelector("#bits");
   if (bits) {
     bits.innerHTML = symbols.map((item, index) => {
@@ -824,8 +1050,8 @@ function paintLive(second: number, symbol: string, symbols: string[], elapsedMs:
       return `<span class="${klass}">${escapeHtml(item)}</span>`;
     }).join("");
   }
-  if (desktopMonitorEnabled()) {
-    paintSignalMonitor(activeProfile().station, reference, true, 0);
+  if (document.querySelector("#signal-monitor")) {
+    paintSignalMonitor(activeProfile().station, reference, true, 0, toneLabel());
   }
   void symbol;
 }
@@ -853,7 +1079,8 @@ function fitMapPanel(): void {
     const panel = document.querySelector<HTMLElement>(".map-panel");
     const svg = document.querySelector<SVGSVGElement>(".world-map");
     if (!panel || !svg) return;
-    fitWorldMap(svg, panel.clientWidth, panel.clientHeight);
+    const mobileLandscape = window.matchMedia("(max-width: 1023px) and (orientation: landscape)").matches;
+    fitWorldMap(svg, panel.clientWidth, panel.clientHeight, mobileLandscape ? "slice" : "meet");
   };
   apply();
   requestAnimationFrame(apply);
@@ -866,6 +1093,43 @@ function registerWorker(): void {
       .then((registration) => registration.update())
       .catch(() => undefined);
   });
+}
+
+function isVisibleControl(node: HTMLElement | null): node is HTMLElement {
+  if (!node) return false;
+  if (node instanceof HTMLButtonElement && node.disabled) return false;
+  if (node instanceof HTMLInputElement && node.disabled) return false;
+  if (node instanceof HTMLSelectElement && node.disabled) return false;
+  if (!desktopLayout() && node.closest(".gps-calibrate-row, .station-pills")) return false;
+  let cur: HTMLElement | null = node;
+  while (cur) {
+    if (cur.hidden) return false;
+    const style = getComputedStyle(cur);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    cur = cur.parentElement;
+  }
+  return true;
+}
+
+function focusIfVisible(node: HTMLElement | null): void {
+  if (isVisibleControl(node)) node.focus();
+}
+
+function focusFirstVisibleControl(ids: string[]): void {
+  for (const id of ids) {
+    const node = document.getElementById(id);
+    if (isVisibleControl(node)) {
+      node.focus();
+      return;
+    }
+  }
+}
+
+function placeDetail(place: LocationInfo): string {
+  if (!place.country || place.name === place.country || place.country === "Universal" || place.country === "Detected time zone") {
+    return place.name;
+  }
+  return `${place.name}, ${place.country}`;
 }
 
 function escapeHtml(value: string): string {
@@ -881,6 +1145,12 @@ function slidersIcon(): string {
 }
 function closeIcon(): string {
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
+}
+function clockIconSvg(): string {
+  return `<svg class="sync-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>`;
+}
+function usbIconSvg(): string {
+  return `<svg class="usb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v10"/><path d="M9 6h6"/><circle cx="12" cy="16.5" r="2.2"/><path d="M8 13.5 6 11V8"/><circle cx="6" cy="7" r="1.2" fill="currentColor" stroke="none"/><path d="M16 13.5 18 12v-2.2"/><rect x="16.8" y="7.2" width="2.4" height="2.4" rx="0.3" fill="currentColor" stroke="none"/></svg>`;
 }
 function deviceShort(id: DeviceId): string {
   if (id === "phone") return "Phone";

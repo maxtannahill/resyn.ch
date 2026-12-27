@@ -39,16 +39,24 @@ export function frameBars(station: StationId, date: Date, offsetMs = 0): FrameBa
   });
 }
 
-export function renderSignalMonitor(station: StationId, date: Date, running: boolean, offsetMs = 0): string {
+export function renderSignalMonitor(
+  station: StationId,
+  date: Date,
+  running: boolean,
+  offsetMs = 0,
+  toneLabel = "",
+): string {
   const reference = adjustedReference(date, offsetMs);
   const second = reference.getSeconds();
   const bars = frameBars(station, reference, 0);
   const shortName = STATIONS[station].shortName;
+  const meta = toneLabel ? `${shortName} · ${toneLabel} · ${second}/60s` : `${shortName} · ${second}/60s`;
   return `
     <section class="signal-monitor ${running ? "live" : ""}" id="signal-monitor" aria-label="Signal monitor">
       <header class="monitor-head">
         <p class="micro">MINUTE FRAME</p>
-        <p class="monitor-meta" id="monitor-meta">${escapeHtml(shortName)} · ${second}/60s</p>
+        <p class="micro monitor-kicker">AUDIO HARMONIC · 60-SECOND FRAME</p>
+        <p class="monitor-meta" id="monitor-meta">${escapeHtml(meta)}</p>
       </header>
       <canvas class="audio-scope" id="audio-scope" width="640" height="56" aria-hidden="true"></canvas>
       <div class="minute-frame" id="minute-frame" aria-hidden="true">
@@ -63,7 +71,7 @@ export function renderSignalMonitor(station: StationId, date: Date, running: boo
 let paintedStation: StationId | null = null;
 let paintedMinute = -1;
 
-export function paintSignalMonitor(station: StationId, date: Date, running: boolean, offsetMs = 0): void {
+export function paintSignalMonitor(station: StationId, date: Date, running: boolean, offsetMs = 0, toneLabel = ""): void {
   const root = document.querySelector<HTMLElement>("#signal-monitor");
   if (!root) return;
   root.classList.toggle("live", running);
@@ -71,7 +79,11 @@ export function paintSignalMonitor(station: StationId, date: Date, running: bool
   const second = reference.getSeconds();
   const minute = Math.floor(reference.getTime() / 60000);
   const meta = document.querySelector("#monitor-meta");
-  if (meta) meta.textContent = `${STATIONS[station].shortName} · ${second}/60s`;
+  if (meta) {
+    meta.textContent = toneLabel
+      ? `${STATIONS[station].shortName} · ${toneLabel} · ${second}/60s`
+      : `${STATIONS[station].shortName} · ${second}/60s`;
+  }
   const nodes = root.querySelectorAll<HTMLElement>(".frame-bar");
   if (paintedStation !== station || paintedMinute !== minute) {
     const bars = frameBars(station, reference, 0);

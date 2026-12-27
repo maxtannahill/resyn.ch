@@ -24,16 +24,21 @@ export function focusDialog(root: ParentNode): void {
 export function dialogFocusTarget(
   alreadyOpen: boolean,
   activeId: string | null,
-): { kind: "initial" } | { kind: "restore"; id: string } | { kind: "keep" } {
+): { kind: "initial" } | { kind: "restore"; id: string | null } {
   if (!alreadyOpen) return { kind: "initial" };
-  if (activeId) return { kind: "restore", id: activeId };
-  return { kind: "keep" };
+  return { kind: "restore", id: activeId };
 }
 
 export function restoreDialogFocus(root: ParentNode, activeId: string | null): void {
-  if (!activeId) return;
-  const node = root.querySelector<HTMLElement>(`#${activeId}`);
-  node?.focus();
+  if (activeId) {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(activeId) : activeId;
+    const node = root.querySelector<HTMLElement>(`#${escaped}`);
+    if (node) {
+      node.focus();
+      return;
+    }
+  }
+  focusDialog(root);
 }
 
 export function trapTabKey(event: KeyboardEvent, root: ParentNode): void {
@@ -46,6 +51,12 @@ export function trapTabKey(event: KeyboardEvent, root: ParentNode): void {
   const first = items[0]!;
   const last = items[items.length - 1]!;
   const active = (root as Document | Element).ownerDocument?.activeElement ?? document.activeElement;
+  const inside = active instanceof Node && root instanceof Node && root.contains(active);
+  if (!inside) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
   if (event.shiftKey && active === first) {
     event.preventDefault();
     last.focus();
