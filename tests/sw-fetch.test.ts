@@ -209,7 +209,7 @@ describe("service worker fetch handler", () => {
   it("does not precache the Open Graph image", () => {
     expect(swSource).not.toContain("/og-image.png");
     expect(swSource).toContain('"/icon-192.png"');
-    expect(swSource).toContain("resyn-ch-v1.1.0-__BUILD_HASH__");
+    expect(swSource).toContain("resyn-ch-v1.1.1-__BUILD_HASH__");
     expect(swSource).toContain('response.type === "basic"');
     expect(swSource).toContain("!response.redirected");
   });

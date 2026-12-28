@@ -91,6 +91,8 @@ let gpsAbort: AbortController | null = null;
 let httpAbort: AbortController | null = null;
 let sheetTriggerId: string | null = null;
 let restoreToggleFocus = false;
+let lastFocusId: string | null = null;
+let breakpointTransition = false;
 
 const transmitter = new Transmitter();
 const live = new LiveControl(transmitter, (error) => {
@@ -121,13 +123,26 @@ export function mountApp(): void {
   booted = true;
   render();
   registerWorker();
-  window.addEventListener("resize", fitMapPanel);
+  window.addEventListener("resize", () => {
+    fitMapPanel();
+    positionPickerPopover();
+  });
   window.addEventListener("orientationchange", fitMapPanel);
   window.matchMedia(DESKTOP_QUERY).addEventListener("change", () => {
     if (desktopLayout() && state.sheet === "signal") state.sheet = null;
+    breakpointTransition = true;
     render();
+    breakpointTransition = false;
   });
   window.matchMedia("(min-width: 1024px) and (pointer: fine)").addEventListener("change", () => render());
+  document.addEventListener("focusin", (event) => {
+    const target = event.target;
+    lastFocusId = target instanceof HTMLElement && target.id ? target.id : null;
+  });
+  document.addEventListener("focusout", (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && isVisibleControl(target)) lastFocusId = null;
+  });
   window.addEventListener("online", syncOnline);
   window.addEventListener("offline", syncOnline);
   window.addEventListener("keydown", (event) => {
@@ -256,8 +271,10 @@ function render(): void {
   );
   if (desktopLayout() && state.sheet === "signal") state.sheet = null;
   const sheetAlreadyOpen = Boolean(state.sheet && (document.querySelector(".sheet-panel") || document.querySelector(".drawer-shell.signal-open")));
-  const activeId = document.activeElement instanceof HTMLElement ? document.activeElement.id || null : null;
-  if (activeId === "toggle") restoreToggleFocus = true;
+  const liveActiveId = document.activeElement instanceof HTMLElement ? document.activeElement.id || null : null;
+  const activeId = liveActiveId ?? (breakpointTransition && document.activeElement === document.body ? lastFocusId : null);
+  const restoreToggle = restoreToggleFocus;
+  if (!live.transitioning) restoreToggleFocus = false;
   const rec = currentRecommendation();
   if (state.config.boost && !rec.boostAvailable) state.config.boost = undefined;
   const { place, watch, profile, listen, temporaryCity } = guideContext();
@@ -391,15 +408,15 @@ function render(): void {
         <section class="deck-card cal-card" aria-label="Clock calibration">
           <p class="micro">CALIBRATION</p>
           <div class="calibrate-row">
-            <button class="sync" id="calibrate" type="button" ${state.calibrating && state.gpsWaiting ? "disabled" : ""}>
-              <span class="sync-label">${clockIconSvg()}${state.calibrating && !state.gpsWaiting ? "CANCEL CALIBRATION" : "CALIBRATE CLOCK"}</span>
+            <button class="sync" id="calibrate" type="button" aria-label="${state.calibrating && !state.gpsWaiting ? "Cancel calibration" : "Calibrate clock"}" ${state.calibrating && state.gpsWaiting ? "disabled" : ""}>
+              <span class="sync-label">${clockIconSvg()}${state.calibrating && !state.gpsWaiting ? "CANCEL" : "CLOCK"}</span>
             </button>
             <button class="test-sound" id="calibrate-reset" type="button" ${state.calibrating || (state.clockOffsetMs === 0 && state.clockUncertaintyMs === 0) ? "disabled" : ""}>RESET</button>
           </div>
           <div class="gps-calibrate-row">
-            <button class="gps-btn" id="calibrate-gps" type="button" ${!serialOk || state.calibrating ? "disabled" : ""}>
+            <button class="gps-btn" id="calibrate-gps" type="button" aria-label="${state.gpsWaiting ? "Waiting for USB GPS fix" : "Calibrate via USB GPS"}" ${!serialOk || state.calibrating ? "disabled" : ""}>
               ${usbIconSvg()}
-              <span>${state.gpsWaiting ? "WAITING FOR FIX…" : "CALIBRATE VIA USB GPS"}</span>
+              <span>${state.gpsWaiting ? "WAITING…" : "USB GPS"}</span>
             </button>
             <label class="gps-baud ${!serialOk || state.calibrating ? "is-disabled" : ""}" for="gps-baud">
               <span>Baud</span>
@@ -407,10 +424,13 @@ function render(): void {
                 ${GPS_BAUD_RATES.map((rate) => `<option value="${rate}" ${state.gpsBaudRate === rate ? "selected" : ""}>${rate}</option>`).join("")}
               </select>
             </label>
-            ${state.gpsWaiting ? `<button class="test-sound" id="calibrate-gps-cancel" type="button">CANCEL</button>` : ""}
+            ${state.gpsWaiting ? `<button class="test-sound" id="calibrate-gps-cancel" type="button" aria-label="Cancel USB GPS">CANCEL GPS</button>` : ""}
           </div>
           ${serialOk ? "" : `<p class="gps-hint">USB GPS requires Web Serial (Desktop Chrome / Edge)</p>`}
           <p class="clock-status-pill" id="calibrate-status">${escapeHtml(state.clockStatus)}</p>
+          <ol class="cal-steps" aria-label="Short steps">
+            ${compact.map((step, index) => `<li><span>${index + 1}</span><p>${escapeHtml(step)}</p></li>`).join("")}
+          </ol>
         </section>
         <section class="deck-card details-card" aria-label="Signal details">
           <p class="micro">SIGNAL DETAILS</p>
@@ -475,7 +495,13 @@ function render(): void {
   fitMapPanel();
   paintClock(wallNow());
   if (document.querySelector("#signal-monitor")) startScope();
-  if (state.sheet === "watch" || state.sheet === "place") openSheet(state.sheet, sheetAlreadyOpen, activeId);
+  if (state.sheet === "watch" || state.sheet === "place") {
+    openSheet(state.sheet, sheetAlreadyOpen, activeId);
+    positionPickerPopover();
+  }
+  else if (signalOpen && activeId === "calibrate-reset" && !isVisibleControl(document.querySelector<HTMLElement>("#calibrate-reset"))) {
+    focusFirstVisibleControl(["calibrate", "close-details", "advanced"]);
+  }
   else if (signalOpen) restoreDialogFocus(document.querySelector(".drawer-shell") ?? document.body, activeId);
   else if (desktopLayout() && (detailsHadFocus || activeId === "close-details" || activeId === "advanced")) {
     focusFirstVisibleControl(["calibrate", "station", "pick-watch", "toggle"]);
@@ -490,13 +516,16 @@ function render(): void {
   else if ((activeId === "calibrate-gps-cancel" || activeId === "calibrate-gps") && isVisibleControl(document.querySelector<HTMLElement>("#calibrate-gps"))) {
     focusIfVisible(document.querySelector<HTMLElement>("#calibrate-gps"));
   }
-  else if (!desktopLayout() && state.sheet !== "signal" && activeId && (DESKTOP_DECK_FOCUS_IDS.has(activeId) || activeId === "advanced")) {
+  else if (activeId === "calibrate-reset" && !isVisibleControl(document.querySelector<HTMLElement>("#calibrate-reset"))) {
+    focusFirstVisibleControl(["calibrate", "advanced", "toggle"]);
+  }
+  else if (!desktopLayout() && state.sheet !== "signal" && activeId && (DESKTOP_DECK_FOCUS_IDS.has(activeId) || activeId === "advanced" || activeId.startsWith("station-pill-"))) {
     focusFirstVisibleControl(["advanced", "toggle"]);
   }
   else if (activeId && isVisibleControl(document.getElementById(activeId))) {
     document.getElementById(activeId)?.focus();
   }
-  else if (restoreToggleFocus) {
+  else if (restoreToggle) {
     const toggle = document.querySelector<HTMLButtonElement>("#toggle");
     if (toggle && !toggle.disabled) {
       toggle.focus();
@@ -527,6 +556,7 @@ function bindScreen(): void {
   document.querySelector(".device-row")?.addEventListener("click", (event) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-device]");
     if (!button?.dataset.device || button.dataset.device === state.config.device) return;
+    restoreToggleFocus = false;
     state.config.device = button.dataset.device as DeviceId;
     clearOverrides();
     render();
@@ -711,6 +741,7 @@ function onDeviceKeydown(event: KeyboardEvent): void {
   const device = buttons[next]?.dataset.device as DeviceId | undefined;
   if (!device) return;
   if (device !== state.config.device) {
+    restoreToggleFocus = false;
     state.config.device = device;
     clearOverrides();
     render();
@@ -750,6 +781,7 @@ function openSheet(kind: Exclude<Sheet, null>, alreadyOpen = false, activeId: st
   const target = dialogFocusTarget(alreadyOpen, activeId);
   if (target.kind === "initial") focusDialog(panel);
   if (target.kind === "restore") restoreDialogFocus(panel, target.id);
+  positionPickerPopover();
 }
 
 function closeSheet(): void {
@@ -765,7 +797,7 @@ function closeSheet(): void {
 function sheetMarkup(kind: Exclude<Sheet, null>): string {
   if (kind === "watch") {
     return `
-      <div class="sheet" data-close="1">
+      <div class="sheet${desktopLayout() ? " picker-popover" : ""}" data-close="1">
         <section class="sheet-panel" ${dialogPanelAttrs("Choose watch")}>
           <header class="sheet-head">
             <p class="micro">WATCH</p>
@@ -778,7 +810,7 @@ function sheetMarkup(kind: Exclude<Sheet, null>): string {
     `;
   }
   return `
-    <div class="sheet" data-close="1">
+    <div class="sheet${desktopLayout() ? " picker-popover" : ""}" data-close="1">
       <section class="sheet-panel" ${dialogPanelAttrs("Choose place")}>
         <header class="sheet-head">
           <p class="micro">PLACE</p>
@@ -802,6 +834,7 @@ function bindSheet(kind: Exclude<Sheet, null>): void {
       state.watchQuery = (event.target as HTMLInputElement).value;
       const list = document.querySelector("#watch-list");
       if (list) list.innerHTML = watchRows();
+      positionPickerPopover();
     });
     document.querySelector("#watch-list")?.addEventListener("click", (event) => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-watch]");
@@ -819,6 +852,7 @@ function bindSheet(kind: Exclude<Sheet, null>): void {
       state.locationQuery = (event.target as HTMLInputElement).value;
       const list = document.querySelector("#location-list");
       if (list) list.innerHTML = locationRows();
+      positionPickerPopover();
     });
     document.querySelector("#location-list")?.addEventListener("click", (event) => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-loc]");
@@ -983,6 +1017,7 @@ function paintGain(input: HTMLInputElement): void {
 
 async function toggleSync(): Promise<void> {
   if (live.transitioning) return;
+  restoreToggleFocus = document.activeElement instanceof HTMLElement && document.activeElement.id === "toggle";
   if (transmitter.running) {
     const stopping = live.stop();
     render();
@@ -1093,6 +1128,51 @@ function registerWorker(): void {
       .then((registration) => registration.update())
       .catch(() => undefined);
   });
+}
+
+function clearPickerPopoverStyles(panel: HTMLElement | null): void {
+  if (!panel) return;
+  panel.style.top = "";
+  panel.style.left = "";
+  panel.style.width = "";
+  panel.style.maxHeight = "";
+}
+
+function positionPickerPopover(): void {
+  const panel = document.querySelector<HTMLElement>("#sheet-root .sheet-panel");
+  const sheet = document.querySelector<HTMLElement>("#sheet-root .sheet");
+  if (!panel || !sheet) return;
+  if (!desktopLayout() || (state.sheet !== "watch" && state.sheet !== "place")) {
+    sheet.classList.remove("picker-popover");
+    clearPickerPopoverStyles(panel);
+    return;
+  }
+  sheet.classList.add("picker-popover");
+  const triggerId = state.sheet === "watch" ? "pick-watch" : "pick-place";
+  const trigger = document.getElementById(triggerId);
+  const margin = 12;
+  const gap = 8;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const width = Math.min(420, Math.max(0, viewportWidth - margin * 2));
+  const rect = trigger?.getBoundingClientRect();
+  const anchorLeft = rect && rect.width > 0 ? rect.left : margin;
+  const anchorBottom = rect && rect.height > 0 ? rect.bottom : margin;
+  const anchorTop = rect && rect.height > 0 ? rect.top : margin;
+  const left = Math.min(Math.max(margin, anchorLeft), Math.max(margin, viewportWidth - width - margin));
+  const spaceBelow = viewportHeight - anchorBottom - gap - 16;
+  const spaceAbove = anchorTop - gap - 16;
+  const flip = spaceBelow < 240 && spaceAbove > spaceBelow;
+  const available = Math.max(160, flip ? spaceAbove : spaceBelow);
+  const maxHeight = Math.min(viewportHeight * 0.6, available);
+  panel.style.width = `${Math.round(width)}px`;
+  panel.style.left = `${Math.round(left)}px`;
+  panel.style.maxHeight = `${Math.round(maxHeight)}px`;
+  const panelHeight = Math.min(panel.offsetHeight || maxHeight, maxHeight);
+  const top = flip
+    ? Math.max(margin, anchorTop - gap - panelHeight)
+    : Math.min(anchorBottom + gap, Math.max(margin, viewportHeight - panelHeight - margin));
+  panel.style.top = `${Math.round(top)}px`;
 }
 
 function isVisibleControl(node: HTMLElement | null): node is HTMLElement {

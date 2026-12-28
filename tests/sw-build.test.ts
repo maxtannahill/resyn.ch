@@ -16,10 +16,10 @@ describe("service worker build cache", () => {
     execFileSync("npx", ["vite", "build", "--outDir", outDir, "--emptyOutDir"], { cwd: process.cwd(), stdio: "pipe" });
     execFileSync("node", ["scripts/inject-sw-precache.mjs", outDir], { cwd: process.cwd(), stdio: "pipe" });
     const built = readFileSync(join(outDir, "sw.js"), "utf8");
-    expect(swSource).toContain("resyn-ch-v1.1.0-__BUILD_HASH__");
+    expect(swSource).toContain("resyn-ch-v1.1.1-__BUILD_HASH__");
     expect(swSource).toContain('key.startsWith("resyn-ch-")');
     expect(swSource).not.toContain("/og-image.png");
-    expect(built).toMatch(/resyn-ch-v1\.1\.0-[0-9a-f]{10}/);
+    expect(built).toMatch(/resyn-ch-v1\.1\.1-[0-9a-f]{10}/);
     expect(built).not.toContain("__BUILD_HASH__");
     expect(built).toMatch(/startsWith\([`'"]resyn-ch-[`'"]\)/);
     expect(built).not.toContain("/og-image.png");
@@ -40,10 +40,10 @@ describe("service worker build cache", () => {
       execFileSync("node", ["scripts/inject-sw-precache.mjs", outDir], { cwd: process.cwd(), stdio: "pipe" });
       execFileSync("node", ["scripts/inject-sw-precache.mjs", htmlDir], { cwd: process.cwd(), stdio: "pipe" });
       execFileSync("node", ["scripts/inject-sw-precache.mjs", manifestDir], { cwd: process.cwd(), stdio: "pipe" });
-      const original = readFileSync(join(outDir, "sw.js"), "utf8").match(/resyn-ch-v1\.1\.0-[0-9a-f]{10}/)?.[0];
+      const original = readFileSync(join(outDir, "sw.js"), "utf8").match(/resyn-ch-v1\.1\.1-[0-9a-f]{10}/)?.[0];
       expect(original).toBeTruthy();
-      const htmlHash = readFileSync(join(htmlDir, "sw.js"), "utf8").match(/resyn-ch-v1\.1\.0-[0-9a-f]{10}/)?.[0];
-      const manifestHash = readFileSync(join(manifestDir, "sw.js"), "utf8").match(/resyn-ch-v1\.1\.0-[0-9a-f]{10}/)?.[0];
+      const htmlHash = readFileSync(join(htmlDir, "sw.js"), "utf8").match(/resyn-ch-v1\.1\.1-[0-9a-f]{10}/)?.[0];
+      const manifestHash = readFileSync(join(manifestDir, "sw.js"), "utf8").match(/resyn-ch-v1\.1\.1-[0-9a-f]{10}/)?.[0];
       expect(htmlHash).toBeTruthy();
       expect(manifestHash).toBeTruthy();
       expect(htmlHash).not.toBe(original);

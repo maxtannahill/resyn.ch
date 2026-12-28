@@ -32,7 +32,7 @@ for (const relative of precacheFiles) {
   hash.update(readFileSync(join(distDir, relative)));
 }
 const digest = hash.digest("hex").slice(0, 10);
-const injected = withAssets.replace(/resyn-ch-v1\.1\.0-__BUILD_HASH__/, `resyn-ch-v1.1.0-${digest}`);
+const injected = withAssets.replace(/resyn-ch-v1\.1\.1-__BUILD_HASH__/, `resyn-ch-v1.1.1-${digest}`);
 if (injected === withAssets) throw new Error("Service worker cache hash placeholder was not replaced");
 writeFileSync(swPath, injected);
-console.log(`Precached ${assets.length} built assets in sw.js as resyn-ch-v1.1.0-${digest}`);
+console.log(`Precached ${assets.length} built assets in sw.js as resyn-ch-v1.1.1-${digest}`);

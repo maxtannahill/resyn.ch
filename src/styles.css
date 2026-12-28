@@ -39,6 +39,16 @@ html, body, #app {
 }
 
 button, input, select { font: inherit; color: inherit; }
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: #050505;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1.2 1.6 6 6.2 10.8 1.6' fill='none' stroke='%23c8d0d8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 8px;
+  padding-right: 28px;
+}
 
 .sr-only {
   position: absolute;
@@ -656,13 +666,38 @@ button, input, select { font: inherit; color: inherit; }
   justify-content: space-between;
   align-items: center;
 }
-.search, .advanced-grid select, .advanced-grid input[type="number"] {
+@media (min-width: 1024px) {
+  .sheet.picker-popover {
+    background: rgba(0, 0, 0, 0.08);
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+  .sheet.picker-popover .sheet-panel {
+    position: fixed;
+    width: min(420px, calc(100vw - 24px));
+    max-height: min(60dvh, calc(100dvh - 24px));
+    background: #050505;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-card);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+    padding: 12px 14px 14px;
+  }
+}
+.search, .advanced-grid input[type="number"] {
   width: 100%;
   border: 1px solid var(--line-strong);
   background: #050505;
   color: var(--silver);
   border-radius: 8px;
   padding: 10px;
+}
+.advanced-grid select {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background-color: #050505;
+  color: var(--silver);
+  border-radius: 8px;
+  padding: 10px 28px 10px 10px;
 }
 .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .tabs button {
@@ -767,6 +802,7 @@ button, input, select { font: inherit; color: inherit; }
 .full-steps strong { display: inline; color: #fff; font-size: 13px; font-weight: 700; }
 .step-detail { margin: 4px 0 0; color: var(--label); font-size: 12px; line-height: 1.35; }
 
+.cal-steps { display: none; }
 .date-label { display: none; }
 .station-pills { display: none; }
 .drawer-shell { display: none; }
@@ -815,10 +851,10 @@ button, input, select { font: inherit; color: inherit; }
   min-width: 84px;
   height: 36px;
   border: 1px solid var(--line-strong);
-  background: #000;
+  background-color: #000;
   color: var(--silver);
   border-radius: 8px;
-  padding: 0 8px;
+  padding: 0 28px 0 8px;
 }
 .gps-hint {
   margin: 0;
@@ -1086,7 +1122,7 @@ button, input, select { font: inherit; color: inherit; }
     padding: 8px 12px 10px;
     gap: 8px 10px;
     grid-template-columns: minmax(0, 39fr) minmax(0, 30.5fr) minmax(0, 30.5fr) minmax(214px, 232px);
-    grid-template-rows: 52px minmax(0, 1fr) minmax(248px, 268px);
+    grid-template-rows: 52px minmax(360px, 1fr) clamp(248px, 28dvh, 276px);
     border: 0;
     overflow: hidden;
   }
@@ -1160,10 +1196,12 @@ button, input, select { font: inherit; color: inherit; }
     background: #050505;
   }
   .date-label { display: block; }
+  .hero-card { overflow: hidden; }
   .readout {
     flex: 1 1 auto;
     min-height: 0;
     padding: 8px 8px 6px;
+    overflow: hidden;
   }
   .time { font-size: clamp(36px, 4.4vw, 58px); }
   .date { font-size: clamp(20px, 2.2vw, 30px); }
@@ -1208,7 +1246,31 @@ button, input, select { font: inherit; color: inherit; }
   .hero-card #toggle {
     width: 100%;
   }
-  .sync { height: 48px; }
+  .sync,
+  .gps-btn {
+    height: 42px;
+    padding: 0 12px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+  }
+  .sync-label,
+  .gps-btn,
+  .gps-btn span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+  }
+  .sync-icon,
+  .usb-icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+  }
   .stage { display: contents; }
   .guide, .placement { display: none; }
   .map-stack {
@@ -1294,8 +1356,8 @@ button, input, select { font: inherit; color: inherit; }
     flex-direction: column;
     gap: 8px;
     position: absolute;
-    top: 12px;
-    left: 12px;
+    left: 14px;
+    bottom: 14px;
     pointer-events: none;
     z-index: 2;
   }
@@ -1380,6 +1442,13 @@ button, input, select { font: inherit; color: inherit; }
     background: #050505;
     overflow: hidden;
   }
+  .deck-card.cal-card {
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: #2a2f36 transparent;
+  }
   .calibrate-row,
   .gps-calibrate-row {
     grid-template-columns: minmax(0, 1fr) 104px;
@@ -1394,12 +1463,15 @@ button, input, select { font: inherit; color: inherit; }
   .cal-card .sync,
   .cal-card .gps-btn {
     width: 100%;
+    height: 42px;
+    padding: 0 12px;
     border: 0;
     border-radius: var(--radius-control);
     background: #f0a33b;
     color: #050505;
     box-shadow: 0 0 16px rgba(240, 163, 59, 0.28);
     font-size: 12px;
+    font-weight: 700;
     letter-spacing: 0.1em;
   }
   .cal-card .gps-btn:disabled {
@@ -1433,10 +1505,37 @@ button, input, select { font: inherit; color: inherit; }
   }
   .cal-card .gps-baud select {
     border: 1px solid var(--line-strong);
-    background: #000;
+    background-color: #000;
     color: var(--silver);
-    padding: 0 8px;
+    padding: 0 26px 0 8px;
+    background-position: right 8px center;
     border-radius: var(--radius-control);
+  }
+  .cal-steps {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    flex: 0 0 auto;
+  }
+  .cal-steps li {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    gap: 6px;
+    align-items: start;
+  }
+  .cal-steps span {
+    color: var(--amber);
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .cal-steps p {
+    margin: 0;
+    color: var(--label);
+    font-size: 11px;
+    line-height: 1.28;
   }
   .gps-calibrate-row:has(#calibrate-gps-cancel) {
     grid-template-columns: minmax(0, 1fr) 104px;
@@ -1456,7 +1555,8 @@ button, input, select { font: inherit; color: inherit; }
   }
   .details-card .spec dd { font-size: 12px; }
   .advanced-grid { gap: 6px; }
-  .advanced-grid select, .advanced-grid input[type="number"] { padding: 7px 8px; }
+  .advanced-grid select { padding: 7px 28px 7px 8px; }
+  .advanced-grid input[type="number"] { padding: 7px 8px; }
   .steps-rail {
     grid-column: 4;
     grid-row: 2 / 4;
@@ -1479,13 +1579,83 @@ button, input, select { font: inherit; color: inherit; }
   .sheet-panel { width: min(560px, 100%); }
 }
 
+@media (min-width: 1024px) and (max-height: 820px) {
+  html, body, #app { overflow-x: hidden; overflow-y: auto; }
+  .screen {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: auto;
+    grid-template-rows: auto minmax(380px, 1fr) minmax(248px, auto);
+  }
+  .map-panel { min-height: 280px; }
+  .route-chips {
+    flex-direction: column;
+    align-items: flex-start;
+    left: 8px;
+    right: auto;
+    bottom: 8px;
+    gap: 6px;
+    max-width: calc(100% - 228px);
+  }
+  .route-chip {
+    min-width: 148px;
+    max-width: 100%;
+    padding: 4px 6px;
+  }
+  .route-chip strong { font-size: 11px; margin-top: 1px; }
+  .route-chip span { font-size: 10px; }
+}
+
+@media (min-width: 1024px) and (max-height: 640px) {
+  .map-panel { min-height: 300px; }
+  .route-chips { gap: 4px; bottom: 6px; }
+  .route-chip { padding: 3px 6px; }
+  .route-chip strong { font-size: 11px; }
+  .route-chip span { margin-top: 1px; }
+}
+
+@media (min-width: 1024px) and (max-width: 1180px), (min-width: 1024px) and (max-height: 820px) {
+  .map-hint { display: none; }
+}
+
+@media (max-width: 1023px) {
+  .map-panel { position: relative; }
+  .route-chips {
+    display: block;
+    position: absolute;
+    inset: 8px;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .route-chip {
+    position: absolute;
+    left: 0;
+    max-width: min(220px, calc(100% - 4px));
+    min-width: 0;
+    padding: 4px 6px;
+    background: rgba(10, 10, 12, 0.82);
+    border: 1px solid rgba(200, 208, 216, 0.16);
+    border-radius: 8px;
+  }
+  .route-chip:first-child { top: 0; }
+  .route-chip.watch-city { bottom: 0; }
+  .route-chip strong { font-size: 11px; margin-top: 1px; }
+  .route-chip span { font-size: 10px; }
+}
+
+@media (max-width: 1023px) and (orientation: landscape) {
+  .route-chips { inset: 6px; }
+  .route-chip { padding: 3px 5px; }
+  .route-chip .micro { font-size: 8px; }
+  .route-chip strong { font-size: 10px; }
+}
+
 @media (min-width: 1024px) and (max-width: 1279px) {
   .station-pill { padding: 5px 7px; font-size: 9px; letter-spacing: 0.04em; }
   .screen { grid-template-columns: minmax(0, 38fr) minmax(0, 31fr) minmax(0, 31fr) minmax(200px, 220px); }
   .time { font-size: clamp(32px, 3.8vw, 48px); }
   .sync-label, .gps-btn, .gps-btn span { white-space: nowrap; }
-  .sync-label { font-size: 11px; letter-spacing: 0.08em; }
-  .gps-btn { font-size: 10px; letter-spacing: 0.06em; padding: 0 8px; }
   .monitor-head { flex-wrap: wrap; }
   .output-row .test-sound { min-width: 0; font-size: 10px; }
 }
@@ -1594,7 +1764,8 @@ button, input, select { font: inherit; color: inherit; }
   .action .sync { width: 100%; }
   .sync { height: 40px; }
   .sync-label { font-size: 11px; letter-spacing: 0.1em; }
-  .route-chips, .placement, .map-hint, .desktop-dst, .signal-monitor { display: none; }
+  .placement, .map-hint, .desktop-dst, .signal-monitor { display: none; }
+  .route-chips { display: block; }
   .sheet-panel { width: min(560px, 100%); }
 }
 
@@ -1738,6 +1909,14 @@ button, input, select { font: inherit; color: inherit; }
 .date,
 .monitor-meta {
   font-variant-numeric: tabular-nums;
+}
+select,
+.advanced-grid select,
+.gps-baud select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1.2 1.6 6 6.2 10.8 1.6' fill='none' stroke='%23c8d0d8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 8px;
 }
 .drawer-frame {
   border: 1px solid var(--line);

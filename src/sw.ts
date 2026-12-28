@@ -17,7 +17,7 @@ interface WorkerFetchEvent extends WorkerEvent {
 
 const worker = self as unknown as WorkerScope;
 
-const CACHE = "resyn-ch-v1.1.0-__BUILD_HASH__";
+const CACHE = "resyn-ch-v1.1.1-__BUILD_HASH__";
 const PRECACHE = [
   "/",
   "/index.html",

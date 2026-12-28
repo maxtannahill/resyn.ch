@@ -296,13 +296,13 @@ describe("v1.1 review remediations", () => {
     await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>("#calibrate");
       expect(button?.disabled).toBe(false);
-      expect(button?.textContent).toContain("CANCEL CALIBRATION");
+      expect(button?.textContent).toContain("CANCEL");
     });
     expect(document.querySelector<HTMLButtonElement>("#calibrate-gps")?.disabled).toBe(true);
     document.querySelector<HTMLButtonElement>("#calibrate")!.click();
     await vi.waitFor(() => {
       expect(document.querySelector("#calibrate-status")?.textContent).toBe("Device clock");
-      expect(document.querySelector("#calibrate")?.textContent).toContain("CALIBRATE CLOCK");
+      expect(document.querySelector("#calibrate")?.textContent).toContain("CLOCK");
     });
     expect(document.querySelector<HTMLButtonElement>("#calibrate")?.disabled).toBe(false);
   });
@@ -429,6 +429,7 @@ describe("v1.1 review remediations", () => {
     const brand = document.querySelector(".top-brand");
     expect(brand?.querySelector(".home-link")).toBeTruthy();
     expect(brand?.querySelector(".offline-pill")).toBeTruthy();
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
     expect(styles).toMatch(/\.top-brand \{\s*display: flex;\s*align-items: center;\s*gap: 8px;/);
     expect(styles).toMatch(/\.gain-label input\[type="range"\]:focus-visible \{\s*outline: 2px solid var\(--amber\);\s*outline-offset: 2px;/);
   });
@@ -513,5 +514,208 @@ describe("v1.1 review remediations", () => {
     boost!.focus();
     boost!.click();
     expect(document.activeElement?.id).toBe("boost");
+  });
+
+  it("does not leak toggle focus restoration into a later device re-render", async () => {
+    stubMatchMedia(true);
+    await mount("/?device=desktop&loc=Europe/Berlin");
+    const toggle = document.querySelector<HTMLButtonElement>("#toggle");
+    toggle!.focus();
+    toggle!.click();
+    await vi.waitFor(() => expect(document.querySelector("#toggle")).toBeTruthy());
+    const phone = document.querySelector<HTMLButtonElement>("[data-device='phone']");
+    phone!.focus();
+    phone!.click();
+    expect(document.activeElement?.id).not.toBe("toggle");
+  });
+
+  it("moves station-pill focus to a visible mobile control after shrinking below 1024px", async () => {
+    const media = stubMatchMedia(true);
+    await mount("/?device=desktop&loc=Europe/Berlin");
+    const pill = document.querySelector<HTMLButtonElement>("#station-pill-dcf77");
+    expect(pill).toBeTruthy();
+    pill!.focus();
+    media.setDesktop(false);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(["advanced", "toggle"]).toContain(document.activeElement?.id);
+  });
+
+  it("does not restore focus after a deliberate blur on a later render or resize", async () => {
+    const media = stubMatchMedia(true);
+    await mount("/?device=desktop&loc=Europe/Berlin");
+    const pill = document.querySelector<HTMLButtonElement>("#station-pill-dcf77");
+    pill!.focus();
+    pill!.blur();
+    expect(document.activeElement).toBe(document.body);
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+    expect(document.activeElement).toBe(document.body);
+    media.setDesktop(false);
+    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement?.id).not.toBe("advanced");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+  });
+
+  it("moves focus off the disabled Reset button after calibration reset", async () => {
+    stubMatchMedia(true);
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const now = new Date();
+      if (String(input).includes("timeapi.io")) {
+        return new Response(JSON.stringify({
+          year: now.getUTCFullYear(),
+          month: now.getUTCMonth() + 1,
+          day: now.getUTCDate(),
+          hour: now.getUTCHours(),
+          minute: now.getUTCMinutes(),
+          seconds: now.getUTCSeconds(),
+          milliSeconds: now.getUTCMilliseconds(),
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (init?.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { Date: now.toUTCString() } });
+      }
+      return new Response(now.toISOString(), { status: 200 });
+    });
+    await mount("/?device=desktop&loc=Europe/Berlin");
+    document.querySelector<HTMLButtonElement>("#calibrate")!.click();
+    await vi.waitFor(() => expect(document.querySelector("#calibrate-status")?.textContent ?? "").toContain("Calibrated:"), 8000);
+    const reset = document.querySelector<HTMLButtonElement>("#calibrate-reset");
+    expect(reset?.disabled).toBe(false);
+    reset!.focus();
+    reset!.click();
+    expect(document.querySelector<HTMLButtonElement>("#calibrate-reset")?.disabled).toBe(true);
+    expect(document.activeElement?.id).toBe("calibrate");
+  }, 15000);
+
+  it("anchors the desktop watch and place pickers and keeps the mobile sheet", async () => {
+    const media = stubMatchMedia(true);
+    await mount("/?device=desktop&loc=Europe/Berlin");
+    const watchPill = document.querySelector<HTMLButtonElement>("#pick-watch")!;
+    watchPill.getBoundingClientRect = () => ({
+      x: 40, y: 120, top: 120, left: 40, bottom: 168, right: 280, width: 240, height: 48, toJSON() { return {}; },
+    });
+    watchPill.click();
+    const sheet = document.querySelector<HTMLElement>("#sheet-root .sheet");
+    const panel = document.querySelector<HTMLElement>("#sheet-root .sheet-panel");
+    expect(sheet?.classList.contains("picker-popover")).toBe(true);
+    expect(panel?.style.width).toBe("420px");
+    expect(Number.parseInt(panel?.style.left ?? "", 10)).toBeGreaterThanOrEqual(12);
+    expect(Number.parseInt(panel?.style.left ?? "", 10) + 420).toBeLessThanOrEqual(window.innerWidth - 12);
+    expect(Number.parseInt(panel?.style.top ?? "", 10)).toBe(176);
+    watchPill.getBoundingClientRect = () => ({
+      x: 40, y: window.innerHeight - 70, top: window.innerHeight - 70, left: 40, bottom: window.innerHeight - 22, right: 280, width: 240, height: 48, toJSON() { return {}; },
+    });
+    window.dispatchEvent(new Event("resize"));
+    const flipped = document.querySelector<HTMLElement>("#sheet-root .sheet-panel");
+    const flippedTop = Number.parseInt(flipped?.style.top ?? "", 10);
+    const flippedHeight = flipped?.offsetHeight || Number.parseInt(flipped?.style.maxHeight ?? "", 10);
+    expect(flippedTop).toBeGreaterThanOrEqual(12);
+    expect(flippedTop + flippedHeight).toBeLessThanOrEqual(window.innerHeight - 70 - 8 + 1);
+    const search = document.querySelector<HTMLInputElement>("#watch-search")!;
+    search.value = "zzzz-no-watch";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const filtered = document.querySelector<HTMLElement>("#sheet-root .sheet-panel");
+    const filteredTop = Number.parseInt(filtered?.style.top ?? "", 10);
+    const filteredHeight = filtered?.offsetHeight || Number.parseInt(filtered?.style.maxHeight ?? "", 10);
+    expect(filteredTop).toBeGreaterThanOrEqual(12);
+    expect(filteredTop + filteredHeight).toBeLessThanOrEqual(window.innerHeight - 70 - 8 + 1);
+    expect(Number.parseInt(panel?.style.maxHeight ?? "", 10)).toBeGreaterThan(0);
+    expect(Number.parseInt(panel?.style.maxHeight ?? "", 10)).toBeLessThanOrEqual(Math.round(window.innerHeight * 0.6));
+    expect(styles).toMatch(/\.sheet\.picker-popover \{\s*background: rgba\(0, 0, 0, 0\.08\);/);
+
+    document.querySelector<HTMLElement>("#sheet-root .sheet")!.click();
+    expect(document.querySelector("#sheet-root .sheet")).toBeNull();
+    expect(document.activeElement?.id).toBe("pick-watch");
+
+    document.querySelector<HTMLButtonElement>("#pick-place")!.click();
+    expect(document.querySelector("#sheet-root .sheet")?.classList.contains("picker-popover")).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.querySelector("#sheet-root .sheet")).toBeNull();
+    expect(document.activeElement?.id).toBe("pick-place");
+
+    document.querySelector<HTMLButtonElement>("#pick-watch")!.click();
+    document.querySelector<HTMLInputElement>("#watch-search")!.focus();
+    media.setDesktop(false);
+    const mobileSheet = document.querySelector<HTMLElement>("#sheet-root .sheet");
+    const mobilePanel = document.querySelector<HTMLElement>("#sheet-root .sheet-panel");
+    expect(mobileSheet?.classList.contains("picker-popover")).toBe(false);
+    expect(mobilePanel?.style.top).toBe("");
+    expect(mobilePanel?.style.left).toBe("");
+    expect(mobilePanel?.style.maxHeight).toBe("");
+    expect(document.activeElement?.id).toBe("watch-search");
+
+    media.setDesktop(true);
+    expect(document.querySelector("#sheet-root .sheet")?.classList.contains("picker-popover")).toBe(true);
+    expect(document.querySelector<HTMLElement>("#sheet-root .sheet-panel")?.style.left).toBeTruthy();
+  });
+
+  it("keeps the custom chevron on every select, including Manual Overrides", () => {
+    const blocks = [...styles.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+    for (const [, selector, body] of blocks) {
+      if (!/(^|,)\s*[^,{]*select\b/.test(selector ?? "")) continue;
+      expect(body, selector).not.toMatch(/(^|;)\s*background\s*:/);
+      const padding = body?.match(/(^|;)\s*padding\s*:\s*([^;]+)/);
+      if (padding) {
+        const parts = padding[2]!.trim().split(/\s+/);
+        const right = parts.length === 1 ? parts[0] : parts.length === 2 || parts.length === 3 ? parts[1] : parts[1];
+        expect(Number.parseInt(right ?? "0", 10), selector).toBeGreaterThanOrEqual(26);
+      }
+    }
+    expect(styles).toMatch(/\.advanced-grid select \{[^}]*background-color:\s*#050505;/);
+    expect(styles).toMatch(/\.advanced-grid select \{[^}]*padding:\s*10px 28px 10px 10px;/);
+    expect(styles).toMatch(/select,\s*\.advanced-grid select,\s*\.gps-baud select \{\s*background-image:\s*url\("data:image\/svg\+xml,/);
+  });
+
+  it("keeps the three desktop amber buttons on one type and icon scale", () => {
+    expect(styles).not.toMatch(/@media \(min-width: 1024px\) and \(max-width: 1279px\) \{[\s\S]*\.gps-btn \{ font-size: 10px; letter-spacing: 0\.06em; padding: 0 8px; \}/);
+    expect(styles).not.toMatch(/@media \(min-width: 1024px\) and \(max-width: 1279px\) \{[\s\S]*\.sync-label \{ font-size: 11px; letter-spacing: 0\.08em; \}/);
+    expect(styles).toMatch(/\.sync,\s*\.gps-btn \{\s*height: 42px;\s*padding: 0 12px;\s*font-size: 12px;\s*font-weight: 700;\s*letter-spacing: 0\.1em;/);
+    expect(styles).toMatch(/\.sync-icon,\s*\.usb-icon \{\s*width: 14px;\s*height: 14px;\s*flex: 0 0 14px;/);
+    expect(styles).toMatch(/\.sync-label,\s*\.gps-btn,\s*\.gps-btn span \{[\s\S]*font-size: 12px;[\s\S]*letter-spacing: 0\.1em;/);
+  });
+
+  it("moves mobile Signal Details focus off a disabled Reset button", async () => {
+    stubMatchMedia(false);
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const now = new Date();
+      if (String(input).includes("timeapi.io")) {
+        return new Response(JSON.stringify({
+          year: now.getUTCFullYear(),
+          month: now.getUTCMonth() + 1,
+          day: now.getUTCDate(),
+          hour: now.getUTCHours(),
+          minute: now.getUTCMinutes(),
+          seconds: now.getUTCSeconds(),
+          milliSeconds: now.getUTCMilliseconds(),
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (init?.method === "HEAD") return new Response(null, { status: 200, headers: { Date: now.toUTCString() } });
+      return new Response(now.toISOString(), { status: 200 });
+    });
+    await mount("/?device=phone&loc=Europe/Berlin");
+    document.querySelector<HTMLButtonElement>("#advanced")!.click();
+    document.querySelector<HTMLButtonElement>("#calibrate")!.click();
+    await vi.waitFor(() => expect(document.querySelector("#calibrate-status")?.textContent ?? "").toContain("Calibrated:"), 8000);
+    const reset = document.querySelector<HTMLButtonElement>("#calibrate-reset");
+    expect(reset?.disabled).toBe(false);
+    reset!.focus();
+    reset!.click();
+    expect(document.querySelector<HTMLButtonElement>("#calibrate-reset")?.disabled).toBe(true);
+    expect(document.activeElement?.id).toBe("calibrate");
+    expect(document.activeElement).not.toBe(document.body);
+  }, 15000);
+
+  it("keeps calibration steps scrollable and places mobile map chips apart", () => {
+    expect(styles).toMatch(/\.deck-card\.cal-card \{\s*overflow-x: hidden;\s*overflow-y: auto;\s*scrollbar-gutter: stable;/);
+    expect(styles.indexOf(".deck-card.cal-card")).toBeGreaterThan(styles.indexOf(".deck-card {"));
+    expect(styles).toMatch(/@media \(min-width: 1024px\) and \(max-height: 820px\) \{[\s\S]*\.screen \{[\s\S]*overflow-y: auto;[\s\S]*grid-template-rows: auto minmax\(380px, 1fr\) minmax\(248px, auto\);/);
+    expect(styles).toMatch(/@media \(min-width: 1024px\) and \(max-height: 820px\) \{[\s\S]*\.map-panel \{ min-height: 280px; \}/);
+    expect(styles).toMatch(/@media \(min-width: 1024px\) and \(max-height: 820px\) \{[\s\S]*\.route-chips \{[\s\S]*flex-direction: column;[\s\S]*right: auto;/);
+    expect(styles).not.toMatch(/@media \(min-width: 1024px\) and \(max-height: 820px\) \{[\s\S]*\.route-chips \{[\s\S]*flex-direction: row;/);
+    expect(styles).not.toMatch(/@media \(min-width: 1024px\) and \(max-height: 820px\) \{[\s\S]*\.route-chips \{[\s\S]*right: 8px;/);
+    expect(styles).toMatch(/@media \(max-width: 1023px\) \{[\s\S]*\.route-chip:first-child \{ top: 0; \}/);
+    expect(styles).toMatch(/\.route-chip\.watch-city \{ bottom: 0; \}/);
   });
 });
